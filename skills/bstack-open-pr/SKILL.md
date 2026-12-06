@@ -1,0 +1,75 @@
+---
+name: bstack-open-pr
+description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp HEAD, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
+---
+
+# bstack open PR
+
+Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (`code-review-stamp == HEAD`), creates the PR, posts the URL, and stops.
+
+## Sequence
+
+### 1. Confirm branch and base
+
+Resolve `<base>` from the repo's `AGENTS.md` / `docs/EXECUTION.md` (default `main`; `release/vX.Y` for release-line hotfixes).
+
+Run `git fetch origin <base>` and `git log origin/<base>..HEAD --oneline`:
+- Current branch must not be `main`, `master`, or `dev`.
+- Head branch must match Conventional Branch: `(feat|feature|fix|bugfix|hotfix|release|chore)/lowercase-hyphen-slug`.
+- Diff against `origin/<base>` must be non-empty.
+
+### 2. Run two-axis review and stamp `HEAD`
+
+Run `/bstack-code-review` on the full branch diff (`origin/<base>...HEAD`).
+- Fix any blocking findings, commit, and re-run `/bstack-code-review` so `$(git rev-parse --git-dir)/code-review-stamp` equals `HEAD`.
+- If the review triggers `adversarial review triggered — run /interrogate`, consider running `/interrogate` and noting its result in the PR thread (advisory; does not block stamping).
+
+Any commit, amend, or rebase after stamping invalidates `code-review-stamp` — re-run `/bstack-code-review` before step 4.
+
+### 3. Confirm live-surface evidence
+
+If the diff touches HTTP endpoints, UI, CLI, or worker behavior, ensure you have **Live-Surface Evidence** from a real run started in this session (e.g. the repo's `verify-<app>` self-harness or local demo) to include under `## Verification`.
+
+### 4. Push and open the PR
+
+Push the branch (`git push -u origin HEAD`) and create the PR via `gh pr create` (or the harness's built-in PR tool when provided):
+
+- **Base**: `<base>` (default `main`).
+- **Title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
+- **Ready**: open as ready, never draft, unless the user asked for a draft.
+- **Body**: follow `poteto-mode`'s concise briefing format (omit empty sections, keep under ~40 lines since squash merge uses it as the commit body) plus the two metadata lines at the bottom:
+
+```markdown
+## Why
+<1–3 short sentences: problem and approach>
+
+## What changed
+- <1–3 short bullets; name real symbols/paths only when carrying the change>
+
+## Scope
+- <what it covers and what it deliberately leaves out>
+
+## Tradeoffs
+- <rejected alternatives a reviewer would ask about; omit if none>
+
+## Blast Radius
+<1–2 sentences: what it touches and why safe or risky>
+
+## Verification
+- <real command / verify-<app> run and observed outcome>
+
+ADR: <link or N/A>
+Breaking: <yes/no>
+```
+
+If the repo's `AGENTS.md` defines a different PR template or merge policy, follow the repo's rule.
+
+### 5. Post URL and stop
+
+Post the PR URL and stop.
+- **Do not auto-babysit** after creating the PR; run `pstack`'s `babysit` playbook only when the user asks.
+- **Never auto-merge.** Merging is always the owner's job.
+
+## When `pr-gate` blocks `gh pr create`
+
+If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD`, then retry `gh pr create`.

@@ -1,0 +1,11 @@
+{
+  "name": "bstack",
+  "displayName": "bstack",
+  "version": "0.1.0",
+  "description": "Personal AI engineering overlay on top of pstack: structural gates, Matt Pocock two-axis code review, squash-PR workflow, and per-repo fine-tuning.",
+  "suggestedPrompts": [
+    "/bstack implement this feature with full verification",
+    "/fine-tune-bstack audit and add structural gates to this repo",
+    "/bstack-code-review review the current branch diff"
+  ]
+}

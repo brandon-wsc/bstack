@@ -1,0 +1,64 @@
+---
+name: fine-tune-bstack
+description: "Audit the current repository and install or upgrade repo-local bstack structural gates (AGENTS.md, pr-gate hooks, CI conventions + gitleaks, stack-specific quality gates, and pstack's verify-<app> self-harness) in an additive chore/fine-tune-bstack PR. Never mutates global bstack."
+triggers: [user]
+---
+
+# Fine-tune bstack
+
+Adapt the **current repository** to `bstack` practices by installing or upgrading repo-local **Structural Gates** and a **Self-Harness**.
+
+**Hard rule:** Never edit global `bstack` files. Every change goes into the current repository on a fresh `chore/fine-tune-bstack` branch (additive only — never clobber existing repo rules).
+
+## 0. Prerequisites (fail closed)
+
+Check that `pstack` is installed (look for `poteto-mode` and `create-verification-skill` in available skills or `~/.gemini/config/plugins/pstack`, `~/.config/devin/skills/poteto-mode`, `~/.agents/skills/poteto-mode`).
+
+If `pstack` is missing, **stop immediately** and reply with:
+
+> `fine-tune-bstack` requires `pstack` (for `/create-verification-skill` and `/correct`). Install `pstack` first (https://github.com/cursor/plugins/tree/main/pstack), run `/setup-pstack`, then retry `/fine-tune-bstack`.
+
+## 1. Audit the current repository
+
+Inspect the repository before proposing changes:
+- **Git & branching**: default branch (`main` vs `dev` → `main`), existing branch protection or release workflows.
+- **Stack**: language(s), package manager (`pnpm`, `uv`/`pip`, `cargo`, `go`, etc.), test runner, linter, typechecker.
+- **Existing AI / SSOT docs**: `AGENTS.md`, `CONTEXT.md`, `docs/adr/`, `docs/PRD.md`, `docs/TESTING.md`, `.agents/skills/` (check for existing `verify-*` skill).
+- **Existing gates**: `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.agents/hooks/pr-gate.sh`, `.npmrc` (`minimum-release-age`).
+
+Summarize what already exists vs what is missing in a short table.
+
+## 2. Propose Core + Optional gates and confirm
+
+Split the plan into two tiers and ask the user to confirm the Optional items (Core is pre-selected unless already present):
+
+### Core (default on for every repo)
+1. **`AGENTS.md` SSOT map** — short pointer table + Hard Boundaries + core commands (preserve any existing repo conventions; do not duplicate into `.cursor/rules` or `CLAUDE.md`).
+2. **`docs/adr/`** — ADR directory ready for architectural/contract decisions.
+3. **`.github/pull_request_template.md`** — `poteto-mode` briefing sections + `ADR:` / `Breaking:` footer.
+4. **CI `conventions` + `secrets` (`gitleaks`)** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), full-history secret scan.
+5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh` + `pr-gate-check.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json`, requiring `code-review-stamp == HEAD` before `gh pr create`.
+
+### Optional (recommend based on detected stack)
+- **Self-harness (`verify-<app>`)** — invoke `pstack`'s `/create-verification-skill` so agents have a scripted way to drive the real app and capture Live-Surface Evidence.
+- **Contract-drift gate** — CI check failing PRs that modify core API/schema/migration paths without updating `docs/adr/` or contract docs (`contract-exempt` label opts out).
+- **Complexity / risk gate** — **TS/JS**: ESLint modified complexity ceiling + per-function CRAP gate (no blanket 80% coverage); **Python/multi-tier**: path-tiered coverage floors (`utils ≥85%`, `API ≥70%`, omit thin pages/UI).
+- **Mechanical boundary lint** — custom ESLint rule, Semgrep rule, or import boundary script encoding the repo's Hard Boundaries.
+- **Supply-chain hardening** — `.npmrc` `minimum-release-age=10080` (pnpm 7-day cooldown), `--frozen-lockfile` / `--require-hashes`.
+- **Advisory LLM `audit-gate`** — non-blocking PR workflow flagging swallowed errors (`catch`/`except` handlers).
+
+## 3. Apply on an additive branch
+
+1. Cut a fresh branch off the repo's integration branch (`chore/fine-tune-bstack`), using a `git worktree` if another session is active.
+2. Load [`references/pr-gate.md`](references/pr-gate.md) and [`references/ci-and-templates.md`](references/ci-and-templates.md) for exact templates.
+3. **Never overwrite existing rules**:
+   - If `AGENTS.md` exists, add only missing sections and preserve repo overrides (such as `dev → main` or merge-commit-only).
+   - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks.
+   - Make `.agents/hooks/pr-gate.sh` and `pr-gate-check.sh` executable (`chmod +x`).
+4. If the user opted into the self-harness and no `verify-*` skill exists, run `pstack`'s `/create-verification-skill`.
+
+## 4. Verify and hand back
+
+1. Verify every added script/workflow locally where possible (`bash -n .agents/hooks/pr-gate*.sh`, YAML syntax check, and a dry run of `pr-gate-check.sh` confirming it fails closed without a stamp).
+2. Run `/bstack-code-review` on the branch diff to verify and stamp `HEAD`.
+3. Hand back the branch/PR via `/bstack-open-pr` (or leave ready for the user to review if there is no remote yet). Never auto-merge.
