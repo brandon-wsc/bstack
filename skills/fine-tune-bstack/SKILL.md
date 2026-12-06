@@ -34,7 +34,7 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 
 ### Core (default on for every repo)
 1. **`AGENTS.md` SSOT map** — short pointer table + Hard Boundaries + core commands (preserve any existing repo conventions; do not duplicate into `.cursor/rules` or `CLAUDE.md`).
-2. **`docs/adr/`** — ADR directory ready for architectural/contract decisions.
+2. **`docs/adr/`** — active-only ADR directory for architectural/contract decisions (ADR create/rewrite/delete requires human approval).
 3. **`.github/pull_request_template.md`** — `poteto-mode` briefing sections + `ADR:` / `Breaking:` footer.
 4. **CI `conventions` + `secrets` (`gitleaks`)** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), full-history secret scan.
 5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh` + `pr-gate-check.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json`, requiring `code-review-stamp == HEAD` before `gh pr create`.
