@@ -51,6 +51,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run pr-gate payload matrix
         run: scripts/test-pr-gate.sh
+      - name: Check template propagation
+        run: scripts/test-bstack-templates.sh
 
   review_receipt:
     name: Review receipt matches diff
