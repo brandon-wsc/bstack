@@ -36,6 +36,14 @@ Then enable **bstack** in Antigravity Customizations.
 | `/bstack-init-repo` | Bootstraps a brand-new repository from scratch (`git init -b main`, Core structural gates, initial commit, `gh repo create`, and GitHub squash-only settings). |
 | `/fine-tune-bstack` | Audits an existing repo and opens an additive `chore/fine-tune-bstack` PR with repo-local structural gates (`AGENTS.md`, `pr-gate` hook, CI gates, and `pstack`'s `/create-verification-skill`). Never mutates global `bstack`. |
 
+## Harness coverage
+
+`pr-gate` wiring currently covers Antigravity, Devin, and Cursor. Claude Code can invoke the skills through the Agent Skills installer, but `bstack` does not currently install a Claude-specific shell hook. The hook is an orchestration guardrail, not a sandbox: shell indirection or a direct API client can bypass local command interception. The CI `review_receipt` job is the remote consistency check for PRs opened outside or around a wired shell hook; require that check in branch protection when it should block merge.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ## Quick Start in a New Repo
 
 1. Install `pstack` (and run `/setup-pstack`) and `bstack`.
