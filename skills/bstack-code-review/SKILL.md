@@ -35,7 +35,7 @@ If no spec exists, skip the Spec subagent and note that in the report.
 
 ### 3. Gather standards sources
 
-Collect paths that exist in the repo: root `AGENTS.md`, any nested `AGENTS.md` covering touched files, `docs/EXECUTION.md`, `docs/TESTING.md`, and any touched domain docs.
+Collect paths that exist in the repo: root `AGENTS.md`, any nested `AGENTS.md` covering touched files, `CONTEXT.md`, `docs/EXECUTION.md`, `docs/TESTING.md`, and any `docs/adr/` or domain docs touching the changed area.
 
 Always include the **smell baseline** below under two rules:
 - **The repo overrides.** A documented repo standard wins; suppress any smell the repo endorses.
@@ -60,7 +60,7 @@ Smell baseline (*what it is* → *how to fix*):
 
 Use a read-only subagent profile (`research` in Antigravity, `subagent_explore` in Devin, or the harness equivalent). Subagents do not inherit repo docs — inline the file paths, diff command, commit list, and smell baseline.
 
-- **Standards prompt**: pass the diff command, commit list, standards-source paths, and full smell baseline. Ask for: *(a) every violation of a documented repo standard (cite file + rule); (b) any baseline smell (name it + quote hunk). Documented breaches can be blocking; baseline smells are judgement calls overridden by repo docs. Skip anything tooling enforces. Under 400 words.*
+- **Standards prompt**: pass the diff command, commit list, standards-source paths, and full smell baseline. Ask for: *(a) every violation of a documented repo standard (cite file + rule); (b) doc/ADR drift — behavior or contract changes that contradict or leave stale/broken links in `AGENTS.md`, `CONTEXT.md`, or active `docs/adr/` (flag so the owner decides whether to fix code or approve an ADR/doc update); (c) any baseline smell (name it + quote hunk). Documented breaches and unresolved ADR contradictions can be blocking; baseline smells are judgement calls overridden by repo docs. Skip anything tooling enforces. Under 400 words.*
 - **Spec prompt** (only if a spec was found): pass the diff command, commit list, and spec content/path. Ask for: *(a) spec requirements missing or partial; (b) behavior not asked for (scope creep); (c) requirements implemented incorrectly. Quote the spec line for each finding. Under 400 words.*
 
 ### 5. Aggregate and check high-risk trigger

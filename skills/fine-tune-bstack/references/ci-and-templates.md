@@ -18,7 +18,7 @@ Short map for coding agents. Prefer these sources over inventing parallel docs o
 | Concern | Authority | Notes |
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Terms only — no implementation |
-| Locked decisions (ADR) | [`docs/adr/`](docs/adr/) | Prefer ADR over chat memory |
+| Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR edits require human approval |
 | Test policy | [`docs/TESTING.md`](docs/TESTING.md) | Risk/path-tiered gates; no live external calls in CI |
 
 ## Hard boundaries
