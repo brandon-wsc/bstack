@@ -2,7 +2,7 @@
 
 Personal AI engineering practice overlay built on top of [`pstack`](https://github.com/cursor/plugins/tree/main/pstack).
 
-`bstack` keeps your cross-repo engineering preferences in one global, repo-agnostic bundle, and pairs them with `/fine-tune-bstack` to install **structural gates** (`AGENTS.md`, CI checks, `pr-gate` hooks, and a `verify-<app>` self-harness) into any target repository.
+`bstack` keeps your cross-repo engineering preferences in one global, repo-agnostic bundle, and pairs them with `/bstack-init-repo` and `/fine-tune-bstack` to install **structural gates** (`AGENTS.md`, CI checks, `pr-gate` hooks, and a `verify-<app>` self-harness) into any target repository.
 
 ## Prerequisites
 
