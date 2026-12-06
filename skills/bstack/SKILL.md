@@ -1,6 +1,6 @@
 ---
 name: bstack
-description: "Brandon's AI engineering overlay on top of pstack. Use for /bstack or when working in Brandon's engineering style: structural gates, contract-first ADRs, squash-PR workflow, Matt Pocock two-axis review, and live-surface verification."
+description: "Brandon's AI engineering overlay on top of pstack. Use for /bstack or when working in Brandon's engineering style: structural gates, living docs & active-only ADRs, squash-PR workflow, Matt Pocock two-axis review, and live-surface verification."
 triggers: [user]
 ---
 
@@ -30,10 +30,14 @@ Always read the target repo's root `AGENTS.md` (and any nested `AGENTS.md` along
 
 ## 2. Overlays on `poteto-mode`
 
-### SSOT & contract-first
+### SSOT, living docs & active-only ADRs
 - Keep a single source of truth (`AGENTS.md` + `.agents/skills/`). Never duplicate repo rules into `.cursor/rules`, `CLAUDE.md`, or parallel docs.
-- Before changing behavior or an API/schema contract, check `docs/adr/`, `docs/PRD.md`, or `docs/STATUS.md`.
-- Record hard-to-reverse architectural or contract decisions in `docs/adr/NNNN-<slug>.md`. Supersede old ADRs instead of rewriting them.
+- Code is the SSOT for *what* the system does; `docs/adr/` records *why* (only when hard to reverse, surprising without context, and a real trade-off). Before changing behavior or an API/schema contract, check `docs/adr/`, `docs/PRD.md`, or `docs/STATUS.md`.
+- Keep living docs (`AGENTS.md`, `CONTEXT.md`, `docs/adr/`) aligned with current behavior in the same PR. Treat `docs/adr/` as active decisions only (no `Status` field, no `superseded` archives, no appended amendment blocks — git holds history):
+  - **Refinement**: rewrite affected sections in place.
+  - **Replaced decision**: write a new `docs/adr/NNNN-<slug>.md` (next sequential number), record the dropped approach and reason under `## Considered Options`, delete the old ADR, and update links referencing it.
+  - **Obsolete or below the bar**: prune the ADR.
+- **Human approval required for ADR changes**: propose every ADR create, rewrite, or deletion to the user first and wait for explicit approval before editing `docs/adr/`. When code or a task conflicts with an active ADR, surface the contradiction and ask whether to fix the code or update the ADR.
 
 ### Git & branching
 - Default model: **feature branch → PR into `main`**, with on-demand `release/vX.Y` branches (`v*` tags trigger CD; hotfixes on `release/vX.Y` return to `main` via `cherry-pick`). Defer to repo `AGENTS.md` if the repo uses another integration branch (such as `dev`).

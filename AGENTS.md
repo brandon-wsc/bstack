@@ -11,7 +11,7 @@ Global, repo-agnostic AI engineering overlay built on top of `pstack`, packaged 
 | Concern | Authority | Notes |
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Canonical terms only — no implementation |
-| Locked decisions (ADR) | [`docs/adr/`](docs/adr/) | Prefer ADR over chat memory |
+| Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR changes (create/rewrite/delete) require human approval |
 | Plugin manifest | [`plugin.json`](plugin.json) | Antigravity bundle metadata; no unknown top-level fields |
 | Skills | [`skills/`](skills/) | `bstack`, `bstack-code-review`, `bstack-open-pr`, `bstack-init-repo`, `fine-tune-bstack` |
 
