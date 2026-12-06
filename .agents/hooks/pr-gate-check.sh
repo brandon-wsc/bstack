@@ -38,6 +38,19 @@ if any(not isinstance(data.get(key), str) or not data.get(key) for key in requir
 if data["head"] != head:
     fail(f"code-review stamped head {data['head']}, which is not HEAD ({head}) — re-run /bstack-code-review.")
 
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
+
 def git(*args):
     result = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode != 0:
@@ -51,8 +64,11 @@ if merge_base != data["merge_base"]:
         f"{data['base']}...HEAD ({merge_base}) — re-run /bstack-code-review."
     )
 
-diff = git("diff", "--no-color", "--no-ext-diff", "--full-index", merge_base, head)
-digest = hashlib.sha256(diff).hexdigest()
+raw_diff = git("diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head)
+try:
+    digest, _records = canonical_diff_digest(raw_diff)
+except ValueError:
+    fail("cannot canonicalize the reviewed diff — re-run /bstack-code-review.")
 if digest != data["diff_sha256"]:
     fail("code-review stamp diff hash does not match the current diff — re-run /bstack-code-review.")
 PY

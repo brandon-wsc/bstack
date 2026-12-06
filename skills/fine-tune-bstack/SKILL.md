@@ -36,7 +36,7 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 1. **`AGENTS.md` SSOT map** — short pointer table + Hard Boundaries + core commands (preserve any existing repo conventions; do not duplicate into `.cursor/rules` or `CLAUDE.md`).
 2. **`docs/adr/`** — active-only ADR directory for architectural/contract decisions (ADR create/rewrite/delete requires human approval).
 3. **`.github/pull_request_template.md`** — `poteto-mode` briefing sections + `ADR:` / `Breaking:` footer.
-4. **CI `conventions`, `pr_gate`, `review_receipt`, and `secrets` (`gitleaks`)** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), hook payload matrix, diff-bound PR review receipt, and full-history secret scan.
+4. **CI `conventions`, `pr_gate`, and `secrets` (`gitleaks`), plus trusted `review-receipt` workflow** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), hook payload matrix, full-history secret scan, and a `pull_request_target` receipt check loaded from the trusted base.
 5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, and `pr-gate-stamp.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json` (Claude Code shell wiring is currently not installed), requiring a stamp bound to `HEAD` and the exact reviewed diff before literal `gh pr create`.
 
 ### Optional (recommend based on detected stack)
@@ -53,7 +53,7 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 2. Load [`references/pr-gate.md`](references/pr-gate.md) and [`references/ci-and-templates.md`](references/ci-and-templates.md) for exact templates. Copy [`references/test-pr-gate.sh`](references/test-pr-gate.sh) and [`references/check-review-receipt.py`](references/check-review-receipt.py) byte-for-byte into `scripts/`.
 3. **Never overwrite existing rules**:
    - If `AGENTS.md` exists, add only missing sections and preserve repo overrides (such as `dev → main` or merge-commit-only).
-   - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks.
+   - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks; add or update `review-receipt.yml` as a separate trusted workflow.
    - Make `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, `pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, and `scripts/check-review-receipt.py` executable (`chmod +x`).
 4. If the user opted into the self-harness and no `verify-*` skill exists, run `pstack`'s `/create-verification-skill`.
 

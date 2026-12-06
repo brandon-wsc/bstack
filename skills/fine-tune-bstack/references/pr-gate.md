@@ -4,9 +4,9 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a command beginning with literal `gh pr create` can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
-Harness inference follows the payload shape. Cursor `beforeShellExecution` answers `permission` `allow`/`deny` with `user_message` and `agent_message` on deny. Devin `PreToolUse` answers `decision` `approve`/`block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
+Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
 ```bash
 #!/bin/bash
@@ -15,7 +15,17 @@ set -u
 input=$(cat)
 
 if ! command -v python3 >/dev/null 2>&1; then
-  printf '%s\n' '{"decision":"block","permission":"deny","reason":"pr-gate: python3 is required and missing.","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+  case $input in
+    *'"hookEventName"'*)
+      printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *'"tool_input"'*)
+      printf '%s\n' '{"decision":"block","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *)
+      printf '%s\n' '{"permission":"deny","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+      ;;
+  esac
   exit 0
 fi
 
@@ -162,7 +172,7 @@ def creates_pr_api(tokens, index):
     input_files = []
     value_options = {
         "-H", "--header", "-q", "--jq", "-t", "--template",
-        "--cache", "--hostname", "-b", "--branch",
+        "--cache", "--hostname", "-b", "--branch", "-R", "--repo",
     }
     field_options = {"-f", "--raw-field", "-F", "--field"}
     redirections = {">", ">>", "<", "<<"}
@@ -219,7 +229,8 @@ def creates_pr_api(tokens, index):
         cursor += 1
 
     normalized = endpoint.split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    if normalized == "graphql":
+    graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
+    if graphql_endpoint:
         joined = "\n".join(tokens)
         if "createPullRequest" in joined:
             return True
@@ -231,6 +242,12 @@ def creates_pr_api(tokens, index):
                 graphql_document = open(reference_path, encoding="utf-8").read()
             except (OSError, UnicodeError, ValueError):
                 return True
+            try:
+                parsed_document = json.loads(graphql_document)
+            except json.JSONDecodeError:
+                parsed_document = None
+            if isinstance(parsed_document, dict) and isinstance(parsed_document.get("query"), str):
+                graphql_document = parsed_document["query"]
             if "createPullRequest" in graphql_document:
                 return True
         return False
@@ -291,8 +308,19 @@ if not contains_pr_creation(tokens):
     raise SystemExit
 
 literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
-if not literal:
-    deny("Blocked: only a literal `gh pr create` may open a pull request. Rewritten, quoted, wrapped, or API creation forms are denied.")
+shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
+has_command_substitution = re.search(r"\$\(|`", command) is not None
+has_control_operator = any(token in shell_control for token in tokens) or "\n" in command or "\r" in command or has_command_substitution
+if not literal or has_control_operator:
+    deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
+    raise SystemExit
+
+creation_options = tokens[3:]
+if any(
+    token in {"-R", "--repo"} or token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)
+    for token in creation_options
+):
+    deny("Blocked: `gh pr create` may not use `-R`/`--repo`; the review receipt only applies to the current repository.")
     raise SystemExit
 
 try:
@@ -327,7 +355,7 @@ PY
 
 ## `.agents/hooks/pr-gate-check.sh`
 
-Strictly verifies the v1 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=1`, `base`, `head`, `merge_base`, and `diff_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, and a stamp whose `diff_sha256` is not the sha256 of `git diff --no-color --no-ext-diff --full-index <merge_base> HEAD`. After a successful check it execs any remaining arguments, so it can still wrap a command.
+Strictly verifies the v1 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=1`, `base`, `head`, `merge_base`, and `diff_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, and a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`. After a successful check it execs any remaining arguments, so it can still wrap a command.
 
 ```bash
 #!/bin/bash
@@ -370,6 +398,19 @@ if any(not isinstance(data.get(key), str) or not data.get(key) for key in requir
 if data["head"] != head:
     fail(f"code-review stamped head {data['head']}, which is not HEAD ({head}) — re-run /bstack-code-review.")
 
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
+
 def git(*args):
     result = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode != 0:
@@ -383,8 +424,11 @@ if merge_base != data["merge_base"]:
         f"{data['base']}...HEAD ({merge_base}) — re-run /bstack-code-review."
     )
 
-diff = git("diff", "--no-color", "--no-ext-diff", "--full-index", merge_base, head)
-digest = hashlib.sha256(diff).hexdigest()
+raw_diff = git("diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head)
+try:
+    digest, _records = canonical_diff_digest(raw_diff)
+except ValueError:
+    fail("cannot canonicalize the reviewed diff — re-run /bstack-code-review.")
 if digest != data["diff_sha256"]:
     fail("code-review stamp diff hash does not match the current diff — re-run /bstack-code-review.")
 PY
@@ -426,17 +470,35 @@ merge_base=$(git merge-base "$base" "$head" 2>/dev/null) || {
 hash=$(python3 - "$merge_base" "$head" <<'PY'
 import hashlib, subprocess, sys
 merge_base, head = sys.argv[1:3]
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
 result = subprocess.run(
-    ["git", "diff", "--no-color", "--no-ext-diff", "--full-index", merge_base, head],
+    ["git", "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
 )
-if result.returncode != 0 or not result.stdout:
+if result.returncode != 0:
     raise SystemExit(1)
-print(hashlib.sha256(result.stdout).hexdigest())
+try:
+    digest, records = canonical_diff_digest(result.stdout)
+except ValueError:
+    raise SystemExit(1)
+if not records:
+    raise SystemExit(1)
+print(digest)
 PY
 ) || {
-  echo "pr-gate: refusing to stamp an empty diff, or python3/git diff failed." >&2
+  echo "pr-gate: refusing to stamp an empty diff, or python3/git diff-tree failed." >&2
   exit 1
 }
 

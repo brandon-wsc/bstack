@@ -27,17 +27,35 @@ merge_base=$(git merge-base "$base" "$head" 2>/dev/null) || {
 hash=$(python3 - "$merge_base" "$head" <<'PY'
 import hashlib, subprocess, sys
 merge_base, head = sys.argv[1:3]
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
 result = subprocess.run(
-    ["git", "diff", "--no-color", "--no-ext-diff", "--full-index", merge_base, head],
+    ["git", "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
 )
-if result.returncode != 0 or not result.stdout:
+if result.returncode != 0:
     raise SystemExit(1)
-print(hashlib.sha256(result.stdout).hexdigest())
+try:
+    digest, records = canonical_diff_digest(result.stdout)
+except ValueError:
+    raise SystemExit(1)
+if not records:
+    raise SystemExit(1)
+print(digest)
 PY
 ) || {
-  echo "pr-gate: refusing to stamp an empty diff, or python3/git diff failed." >&2
+  echo "pr-gate: refusing to stamp an empty diff, or python3/git diff-tree failed." >&2
   exit 1
 }
 

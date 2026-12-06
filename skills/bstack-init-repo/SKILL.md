@@ -40,7 +40,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
    - `CONTEXT.md` (empty glossary header ready for domain modeling)
    - `docs/adr/.gitkeep` (only write an initial ADR after the user explicitly approves it)
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
-   - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, `review_receipt`, and `gitleaks`, plus any selected optional stack jobs)
+   - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, and `gitleaks`, plus any selected optional stack jobs) and `.github/workflows/review-receipt.yml` (trusted `pull_request_target` receipt check)
    - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
 
 ## 3. Verify locally and make the initial commit
@@ -78,7 +78,7 @@ Skip this step if the user chose local-only.
      -f squash_merge_commit_title=PR_TITLE \
      -f squash_merge_commit_message=PR_BODY
    ```
-   Confirm the returned fields match. Note to the user that `main` branch protection can be turned on once the first PR runs CI, and that `review_receipt` must be a required check when the receipt is meant to block merge.
+   Confirm the returned fields match. Note to the user that `main` branch protection can be turned on once the first PR runs CI, and that `Review receipt matches diff` must be a required check when the receipt is meant to block merge.
 
 ## 5. Hand back
 

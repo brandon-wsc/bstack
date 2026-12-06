@@ -37,6 +37,7 @@ git -C "$FIXTURE" commit -qm change
 mkdir -p "$FIXTURE/.agents/hooks"
 printf '{"query":"mutation { createPullRequest(input: {}) { clientMutationId } }"}\n' > "$FIXTURE/mutation.json"
 printf '{"query":"query { viewer { login } }"}\n' > "$FIXTURE/query.json"
+printf '%s\n' '{"query":"mutation { createPull\u0052equest(input: {}) { clientMutationId } }"}' > "$FIXTURE/mutation-escaped.json"
 cp "$ROOT"/.agents/hooks/pr-gate*.sh "$FIXTURE/.agents/hooks/" 2>/dev/null || true
 chmod +x "$FIXTURE"/.agents/hooks/pr-gate*.sh 2>/dev/null || true
 
@@ -45,8 +46,23 @@ HEAD=$(git -C "$FIXTURE" rev-parse HEAD)
 MERGE_BASE=$(git -C "$FIXTURE" merge-base main HEAD)
 
 diff_hash() {
-  git -C "$FIXTURE" diff --no-color --no-ext-diff --full-index "$MERGE_BASE" "$HEAD" |
-    python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  python3 - "$FIXTURE" "$MERGE_BASE" "$HEAD" <<'PY'
+import hashlib, subprocess, sys
+repo, merge_base, head = sys.argv[1:4]
+result = subprocess.run(
+    ["git", "-C", repo, "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=True,
+)
+fields = result.stdout.split(b"\0")
+if fields and fields[-1] == b"":
+    fields.pop()
+records = []
+for index in range(0, len(fields), 2):
+    records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+print(hashlib.sha256(b"".join(sorted(records))).hexdigest())
+PY
 }
 
 stamp_json() {
@@ -177,6 +193,11 @@ PY
     printf '%s\n' "$stamp_output" | grep -q "^bstack-review-receipt: v1 head=$HEAD merge_base=$MERGE_BASE diff_sha256=$expected_hash$"
     ok $? "stamp helper prints a review receipt"
     expect_check_pass "valid stamp is accepted"
+    git -C "$FIXTURE" config diff.noprefix true
+    git -C "$FIXTURE" config diff.algorithm histogram
+    expect_check_pass "valid stamp survives local diff configuration"
+    git -C "$FIXTURE" config --unset diff.noprefix
+    git -C "$FIXTURE" config --unset diff.algorithm
   fi
 else
   fail "stamp helper exists"
@@ -214,10 +235,12 @@ for tool in cat git; do
   tool_path=$(command -v "$tool")
   ln -s "$tool_path" "$TMP/no-python-bin/$tool"
 done
-payload_for devin "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
-PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
-[ "$(cat $TMP/pr-gate-outcome)" = protected ]
-ok $? "missing python3 is denied"
+for harness in cursor devin antigravity; do
+  payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
+  PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+  [ "$(cat $TMP/pr-gate-outcome)" = protected ]
+  ok $? "missing python3 is denied with $harness vocabulary"
+done
 
 rm -f "$FIXTURE/.git/code-review-stamp"
 for harness in cursor devin antigravity; do
@@ -226,6 +249,8 @@ for harness in cursor devin antigravity; do
   done <<'MATRIX'
 gh pr create --fill
 gh -R o/r pr create --fill
+gh pr create -R victim/repo --fill
+gh pr create --repo victim/repo --fill
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
@@ -240,19 +265,29 @@ env -S 'gh pr create --fill'
 eval 'gh pr create --fill'
 env -u GH_TOKEN gh pr create --fill
 gh pr create; echo done
+gh pr create --fill; echo done
 gh pr create&&echo done
+gh pr create --fill && echo done
+gh pr create --fill --title "$(echo x)"
+gh pr create --fill --title $(gh pr create --fill)
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
 gh -X POST api repos/o/r/pulls -f title=x
 gh --hostname example.com api repos/o/r/pulls -f title=x
+gh -R o/r api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
+gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql --input mutation.json
+gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
 MATRIX
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
+  expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"
+  expect_hook_allowed "$harness" "gh api graphql --input query.json" "$FIXTURE" "$harness allows read-only GraphQL input files"
 done
 
 payload_for cursor "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/cursor-allow.json"
@@ -280,6 +315,9 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
     while IFS= read -r command; do
       expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
     done <<'STRICT_MATRIX'
+gh -R o/r pr create --fill
+gh pr create -R victim/repo --fill
+gh pr create --repo victim/repo --fill
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
@@ -294,15 +332,23 @@ env -S 'gh pr create --fill'
 eval 'gh pr create --fill'
 env -u GH_TOKEN gh pr create --fill
 gh pr create; echo done
+gh pr create --fill; echo done
 gh pr create&&echo done
+gh pr create --fill && echo done
+gh pr create --fill --title "$(echo x)"
+gh pr create --fill --title $(gh pr create --fill)
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
 gh -X POST api repos/o/r/pulls -f title=x
 gh --hostname example.com api repos/o/r/pulls -f title=x
+gh -R o/r api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
+gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql --input mutation.json
+gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
 STRICT_MATRIX
   done
@@ -369,7 +415,11 @@ text = (root / ".github/workflows/ci.yml").read_text()
 assert "HEAD_REF: ${{ github.head_ref }}" in text
 assert "branch='${{ github.head_ref }}'" not in text
 assert "scripts/test-pr-gate.sh" in text
-assert "check-review-receipt.py" in text
+receipt = (root / ".github/workflows/review-receipt.yml").read_text()
+assert "pull_request_target:" in receipt
+assert "edited" in receipt
+assert "ref: ${{ github.event.pull_request.base.sha }}" in receipt
+assert "check-review-receipt.py" in receipt
 PY
 ok $? "CI avoids branch interpolation and runs gate checks"
 

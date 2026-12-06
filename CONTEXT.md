@@ -17,7 +17,7 @@ A repository-local verification skill that drives the real application surface t
 _Avoid_: unit suite, test helper
 
 **Stamp**:
-A commit-bound receipt written to a worktree's git directory proving a required pre-PR pass ran against the branch state before a PR may be opened.
+A diff-bound receipt written to a worktree's git directory recording the reviewed HEAD, base, merge-base, and diff hash required before a PR may be opened.
 _Avoid_: approval, marker, lock
 
 **Two-Axis Review**:

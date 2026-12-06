@@ -64,10 +64,20 @@ for label, path in [('repository CI', '.github/workflows/ci.yml'), ('CI template
     check('HEAD_REF: ${{ github.head_ref }}' in text, f'{label} does not pass head_ref through env')
     check("branch='${{ github.head_ref }}'" not in text and 'branch="${{ github.head_ref }}"' not in text, f'{label} interpolates head_ref into shell')
     check('scripts/test-pr-gate.sh' in text, f'{label} does not run the pr-gate matrix')
-    check('scripts/check-review-receipt.py' in text, f'{label} does not run the review receipt check')
-    check('ref: ${{ github.event.pull_request.base.sha }}' in text, f'{label} does not checkout the trusted base for receipt verification')
     if label == 'repository CI':
         check('scripts/test-bstack-templates.sh' in text, 'repository CI does not check template propagation')
+
+ci_template_text = read('skills/fine-tune-bstack/references/ci-and-templates.md')
+receipt_template = fenced_after(ci_template_text, '## `.github/workflows/review-receipt.yml` (trusted receipt check)', 'yaml')
+receipt_workflow = read('.github/workflows/review-receipt.yml')
+check(receipt_template == receipt_workflow, 'review-receipt workflow template drifted')
+for label, text in [('repository receipt workflow', receipt_workflow), ('receipt workflow template', receipt_template)]:
+    check('pull_request_target:' in text, f'{label} does not use pull_request_target')
+    check('edited' in text, f'{label} does not revalidate edited PR bodies')
+    check('scripts/check-review-receipt.py' in text, f'{label} does not run the review receipt check')
+    check('ref: ${{ github.event.pull_request.base.sha }}' in text, f'{label} does not checkout the trusted base for receipt verification')
+    check('github.event.pull_request.head.sha' in text, f'{label} does not pin the event head sha')
+    check('github.event.pull_request.body' in text, f'{label} does not read the PR body through env')
 
 review_skill = read('skills/bstack-code-review/SKILL.md')
 open_pr_skill = read('skills/bstack-open-pr/SKILL.md')

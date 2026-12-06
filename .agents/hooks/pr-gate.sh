@@ -4,7 +4,17 @@ set -u
 input=$(cat)
 
 if ! command -v python3 >/dev/null 2>&1; then
-  printf '%s\n' '{"decision":"block","permission":"deny","reason":"pr-gate: python3 is required and missing.","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+  case $input in
+    *'"hookEventName"'*)
+      printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *'"tool_input"'*)
+      printf '%s\n' '{"decision":"block","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *)
+      printf '%s\n' '{"permission":"deny","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+      ;;
+  esac
   exit 0
 fi
 
@@ -151,7 +161,7 @@ def creates_pr_api(tokens, index):
     input_files = []
     value_options = {
         "-H", "--header", "-q", "--jq", "-t", "--template",
-        "--cache", "--hostname", "-b", "--branch",
+        "--cache", "--hostname", "-b", "--branch", "-R", "--repo",
     }
     field_options = {"-f", "--raw-field", "-F", "--field"}
     redirections = {">", ">>", "<", "<<"}
@@ -208,7 +218,8 @@ def creates_pr_api(tokens, index):
         cursor += 1
 
     normalized = endpoint.split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    if normalized == "graphql":
+    graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
+    if graphql_endpoint:
         joined = "\n".join(tokens)
         if "createPullRequest" in joined:
             return True
@@ -220,6 +231,12 @@ def creates_pr_api(tokens, index):
                 graphql_document = open(reference_path, encoding="utf-8").read()
             except (OSError, UnicodeError, ValueError):
                 return True
+            try:
+                parsed_document = json.loads(graphql_document)
+            except json.JSONDecodeError:
+                parsed_document = None
+            if isinstance(parsed_document, dict) and isinstance(parsed_document.get("query"), str):
+                graphql_document = parsed_document["query"]
             if "createPullRequest" in graphql_document:
                 return True
         return False
@@ -280,8 +297,19 @@ if not contains_pr_creation(tokens):
     raise SystemExit
 
 literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
-if not literal:
-    deny("Blocked: only a literal `gh pr create` may open a pull request. Rewritten, quoted, wrapped, or API creation forms are denied.")
+shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
+has_command_substitution = re.search(r"\$\(|`", command) is not None
+has_control_operator = any(token in shell_control for token in tokens) or "\n" in command or "\r" in command or has_command_substitution
+if not literal or has_control_operator:
+    deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
+    raise SystemExit
+
+creation_options = tokens[3:]
+if any(
+    token in {"-R", "--repo"} or token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)
+    for token in creation_options
+):
+    deny("Blocked: `gh pr create` may not use `-R`/`--repo`; the review receipt only applies to the current repository.")
     raise SystemExit
 
 try:

@@ -5,6 +5,17 @@ import pathlib
 import subprocess
 import sys
 
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
 
 def git(repo, *args, binary=False):
     result = subprocess.run(
@@ -32,23 +43,28 @@ def main():
         merge_base = git(args.repo, "merge-base", base, head)
         if not merge_base:
             raise RuntimeError("no merge base found")
-        diff = git(
+        raw_diff = git(
             args.repo,
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
+            "diff-tree",
+            "-r",
             "--full-index",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            "--raw",
             merge_base,
             head,
             binary=True,
         )
-        digest = hashlib.sha256(diff).hexdigest()
+        digest, records = canonical_diff_digest(raw_diff)
+        if not records:
+            raise RuntimeError("empty diff")
         receipt = (
             "bstack-review-receipt: v1 "
             f"head={head} merge_base={merge_base} diff_sha256={digest}"
         )
         body = pathlib.Path(args.body_file).read_text()
-    except (RuntimeError, OSError) as error:
+    except (RuntimeError, OSError, ValueError) as error:
         print(f"review receipt check failed: {error}", file=sys.stderr)
         return 1
 

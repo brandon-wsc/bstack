@@ -29,7 +29,7 @@ Short map for coding agents. Prefer these sources over inventing parallel docs o
 
 - Integration branch: `main` (on-demand `release/vX.Y`; hotfixes cherry-picked back to `main`).
 - Squash merge PRs; ASCII-only Conventional Commit PR titles (`type(scope): summary`, ≤72 chars).
-- Run `/bstack-open-pr` (includes `/bstack-code-review` `HEAD` stamp). Never auto-merge.
+- Run `/bstack-open-pr` (includes `/bstack-code-review` diff-bound stamp). Never auto-merge.
 
 ## Quick commands
 
@@ -70,7 +70,7 @@ ADR: <!-- link or N/A -->
 Breaking: <!-- yes/no -->
 ```
 
-## `.github/workflows/ci.yml` (Core `conventions`, `pr_gate`, `review_receipt`, and `secrets` jobs)
+## `.github/workflows/ci.yml` (Core `conventions`, `pr_gate`, and `secrets` jobs)
 
 Squash-merge default: gates head branch name and ASCII-only Conventional Commit PR title (intermediate branch commits are not blocked).
 
@@ -129,10 +129,41 @@ jobs:
       - name: Run pr-gate payload matrix
         run: scripts/test-pr-gate.sh
 
+  secrets:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+```
+
+## `.github/workflows/review-receipt.yml` (trusted receipt check)
+
+This workflow is separate because `pull_request` workflows are attacker-controlled when the PR modifies the workflow file. `pull_request_target` loads the workflow definition from the base repository, and the job checks out the trusted base before running the receipt checker. It never checks out or executes pull-request code. The `edited` event revalidates mutable PR bodies.
+
+```yaml
+name: Review Receipt
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: review-receipt-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
   review_receipt:
     name: Review receipt matches diff
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,17 +184,6 @@ jobs:
             exit 1
           fi
           python3 scripts/check-review-receipt.py --repo . --base "$BASE_SHA" --head "refs/remotes/pull/$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-body"
-
-  secrets:
-    name: gitleaks
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 ## Optional stack gates (wire when selected)
