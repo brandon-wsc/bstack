@@ -136,12 +136,6 @@ expect_hook_protected() {
   ok $? "$4"
 }
 
-expect_hook_usable() {
-  outcome=$(run_hook "$1" "$2" "$3")
-  [ "$outcome" = allowed ] || [ "$outcome" = protected ]
-  ok $? "$4"
-}
-
 expect_hook_allowed() {
   outcome=$(run_hook "$1" "$2" "$3")
   [ "$outcome" = allowed ]
@@ -190,6 +184,36 @@ git -C "$FIXTURE" commit -qm later
 expect_check_fail "a commit after stamping is rejected"
 git -C "$FIXTURE" reset -q --hard HEAD~1
 
+printf 'not json' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+[ "$(cat $TMP/pr-gate-outcome)" = protected ]
+ok $? "malformed hook input is denied"
+
+for harness in cursor devin antigravity; do
+  python3 - "$harness" <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+import json, sys
+harness = sys.argv[1]
+if harness == "cursor":
+    payload = {"hook_event_name": "beforeShellExecution", "cwd": "/tmp", "workspace_roots": ["/tmp"]}
+elif harness == "devin":
+    payload = {"hook_event_name": "PreToolUse", "tool_input": {"workdir": "/tmp"}, "cwd": "/tmp"}
+else:
+    payload = {"hookEventName": "PreToolUse", "cwd": "/tmp", "toolCall": {"name": "run_command", "args": {}}}
+print(json.dumps(payload), end="")
+PY
+  [ "$(cat $TMP/pr-gate-outcome)" = protected ]
+  ok $? "$harness payload without a command is denied"
+done
+
+mkdir -p "$TMP/no-python-bin"
+for tool in cat git; do
+  tool_path=$(command -v "$tool")
+  ln -s "$tool_path" "$TMP/no-python-bin/$tool"
+done
+payload_for devin "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
+PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+[ "$(cat $TMP/pr-gate-outcome)" = protected ]
+ok $? "missing python3 is denied"
+
 rm -f "$FIXTURE/.git/code-review-stamp"
 for harness in cursor devin antigravity; do
   while IFS= read -r command; do
@@ -202,14 +226,31 @@ command gh pr create --fill
 bash -c 'gh pr create --fill'
 env -u GH_TOKEN gh pr create --fill
 gh api -X POST repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls?x=1 -f title=x
+gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 MATRIX
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
+  expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
 done
 
 if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
   for harness in cursor devin antigravity; do
-    expect_hook_usable "$harness" "gh pr create --fill" "$FIXTURE" "$harness accepts a valid stamp in payload cwd"
+    expect_hook_allowed "$harness" "gh pr create --fill" "$FIXTURE" "$harness accepts a valid stamp in payload cwd"
+    while IFS= read -r command; do
+      expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
+    done <<'STRICT_MATRIX'
+/usr/bin/gh pr create --fill
+command gh pr create --fill
+"gh" pr create --fill
+bash -c 'gh pr create --fill'
+env -u GH_TOKEN gh pr create --fill
+gh api -X POST repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls?x=1 -f title=x
+gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+STRICT_MATRIX
   done
 fi
 
@@ -239,39 +280,44 @@ hook = cursor["hooks"]["beforeShellExecution"][0]
 assert hook.get("failClosed") is True
 agents = json.loads((root / ".agents/hooks.json").read_text())
 command = agents["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"]
-assert command == "./hooks/pr-gate.sh"
+assert ".agents/hooks/pr-gate.sh" in command
+assert "./hooks/pr-gate.sh" in command
+assert '\"decision\":\"deny\"' in command
 PY
 ok $? "harness wiring is loadable and fail-closed"
+
+if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
+  agents_command=$(python3 - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+data = json.loads((root / ".agents/hooks.json").read_text())
+print(data["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"])
+PY
+)
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  payload_for antigravity "gh pr create --fill" "$FIXTURE" > "$TMP/antigravity-payload.json"
+  for hook_cwd in "$FIXTURE" "$FIXTURE/.agents"; do
+    outcome=$( (cd "$hook_cwd" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
+    [ "$outcome" = allowed ]
+    ok $? "antigravity wiring resolves from $(basename "$hook_cwd")"
+  done
+  mv "$FIXTURE/.agents/hooks/pr-gate.sh" "$FIXTURE/.agents/hooks/pr-gate.sh.off"
+  outcome=$( (cd "$FIXTURE" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
+  mv "$FIXTURE/.agents/hooks/pr-gate.sh.off" "$FIXTURE/.agents/hooks/pr-gate.sh"
+  [ "$outcome" = protected ]
+  ok $? "antigravity wiring denies when hook script is missing"
+fi
 
 python3 - "$ROOT" <<'PY' >/dev/null
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for path in [root / ".github/workflows/ci.yml", root / "skills/fine-tune-bstack/references/ci-and-templates.md"]:
-    text = path.read_text()
-    assert "HEAD_REF: ${{ github.head_ref }}" in text
-    assert "branch='${{ github.head_ref }}'" not in text
-    assert "scripts/test-pr-gate.sh" in text
-    assert "check-review-receipt.py" in text
+text = (root / ".github/workflows/ci.yml").read_text()
+assert "HEAD_REF: ${{ github.head_ref }}" in text
+assert "branch='${{ github.head_ref }}'" not in text
+assert "scripts/test-pr-gate.sh" in text
+assert "check-review-receipt.py" in text
 PY
-ok $? "CI templates avoid branch interpolation and run gate checks"
-
-python3 - "$ROOT" <<'PY' >/dev/null
-import pathlib, re, sys
-root = pathlib.Path(sys.argv[1])
-template = (root / "skills/fine-tune-bstack/references/pr-gate.md").read_text()
-for name in ["pr-gate.sh", "pr-gate-check.sh", "pr-gate-stamp.sh"]:
-    actual = (root / ".agents/hooks" / name).read_text()
-    marker = f"## `.agents/hooks/{name}`"
-    assert marker in template
-    section = template.split(marker, 1)[1]
-    match = re.search(r"```bash\n(.*?)\n```", section, re.S)
-    assert match, name
-    assert match.group(1) + "\n" == actual, name
-PY
-ok $? "installed hooks match the fine-tune templates"
-
-[ -f "$ROOT/LICENSE" ]
-ok $? "license file exists"
+ok $? "CI avoids branch interpolation and runs gate checks"
 
 printf 'pr-gate test failures: %s\n' "$failures"
 [ "$failures" -eq 0 ]

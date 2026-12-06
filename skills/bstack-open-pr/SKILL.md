@@ -1,11 +1,11 @@
 ---
 name: bstack-open-pr
-description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp HEAD, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
+description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp the reviewed HEAD and diff, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
 ---
 
 # bstack open PR
 
-Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (`code-review-stamp == HEAD`), creates the PR, posts the URL, and stops.
+Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (diff-bound `code-review-stamp`), creates the PR, posts the URL, and stops.
 
 ## Sequence
 
@@ -21,7 +21,8 @@ Run `git fetch origin <base>` and `git log origin/<base>..HEAD --oneline`:
 ### 2. Run two-axis review and stamp `HEAD`
 
 Run `/bstack-code-review` on the full branch diff (`origin/<base>...HEAD`).
-- Fix any blocking findings, commit, and re-run `/bstack-code-review` so `$(git rev-parse --git-dir)/code-review-stamp` equals `HEAD`.
+- Fix any blocking findings, commit, and re-run `/bstack-code-review` so `.agents/hooks/pr-gate-stamp.sh` writes a stamp matching `HEAD` and the exact reviewed diff.
+- Copy the printed `bstack-review-receipt` line unchanged into `## Verification` in the PR body.
 - If the review triggers `adversarial review triggered — run /interrogate`, consider running `/interrogate` and noting its result in the PR thread (advisory; does not block stamping).
 
 Any commit, amend, or rebase after stamping invalidates `code-review-stamp` — re-run `/bstack-code-review` before step 4.
@@ -57,6 +58,7 @@ Push the branch (`git push -u origin HEAD`) and create the PR via `gh pr create`
 
 ## Verification
 - <real command / verify-<app> run and observed outcome>
+- <exact bstack-review-receipt line printed by pr-gate-stamp.sh, when the repo uses pr-gate>
 
 ADR: <link or N/A>
 Breaking: <yes/no>
@@ -72,4 +74,4 @@ Post the PR URL and stop.
 
 ## When `pr-gate` blocks `gh pr create`
 
-If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD`, then retry `gh pr create`.
+If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing, malformed, or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD` and the exact branch diff, then retry `gh pr create`.

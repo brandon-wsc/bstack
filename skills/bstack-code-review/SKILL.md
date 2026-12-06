@@ -1,6 +1,6 @@
 ---
 name: bstack-code-review
-description: "Repo-agnostic Matt Pocock two-axis code review (Standards + Fowler smell baseline vs Spec) via two parallel read-only subagents. Stamps HEAD on branch-diff mode to satisfy repo-local pr-gate hooks, and flags high-risk diffs for advisory /interrogate."
+description: "Repo-agnostic Matt Pocock two-axis code review (Standards + Fowler smell baseline vs Spec) via two parallel read-only subagents. Stamps the reviewed HEAD and diff on branch-diff mode to satisfy repo-local pr-gate hooks, and flags high-risk diffs for advisory /interrogate."
 ---
 
 # bstack code review
@@ -75,12 +75,14 @@ A finding that weakens a hard boundary or misses a spec requirement is **blockin
 adversarial review triggered — run /interrogate
 ```
 
-### 6. Stamp `HEAD` (branch-diff mode only)
+### 6. Stamp the reviewed diff (branch-diff mode only)
 
-Only when reviewing the full branch diff (`<base>...HEAD`) and the report is clean or every finding has been resolved/accepted:
+Only when reviewing the full branch diff (`<base>...HEAD`) and the report is clean or every finding has been resolved/accepted, stamp through the repo-local helper:
 
 ```bash
-git rev-parse HEAD > "$(git rev-parse --git-dir)/code-review-stamp"
+bash .agents/hooks/pr-gate-stamp.sh <base>
 ```
 
-The stamp matches `HEAD` strictly — any new commit, amend, or rebase invalidates it and requires re-running `/bstack-code-review`.
+The helper writes a JSON stamp binding `HEAD`, the resolved base, their merge-base, and a hash of the reviewed diff. Save its printed `bstack-review-receipt` line for `/bstack-open-pr`. Any new commit, amend, or rebase invalidates the stamp and requires re-running `/bstack-code-review`.
+
+If `.agents/hooks/pr-gate-check.sh` exists but `.agents/hooks/pr-gate-stamp.sh` does not, stop and ask the owner to run `/fine-tune-bstack` to upgrade the legacy gate. Do not write legacy HEAD-only stamps.

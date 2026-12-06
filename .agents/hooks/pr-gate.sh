@@ -3,50 +3,261 @@ set -u
 
 input=$(cat)
 
-GH_PR_CREATE_INVOCATION_RE='(^|[;&|`$(])[[:space:]]*gh[[:space:]]+pr[[:space:]]+create([^[:alnum:]_-]|$)'
-WRAP_TO='\1 bash "$(git rev-parse --show-toplevel)/.agents/hooks/pr-gate-check.sh" gh pr create\2'
-
-antigravity_event=$(printf '%s' "$input" | jq -r '.hookEventName // empty' 2>/dev/null)
-devin_event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)
-
-if [ -n "$antigravity_event" ]; then
-  [ "$antigravity_event" = "PreToolUse" ] || exit 0
-  harness="antigravity"
-  cmd=$(printf '%s' "$input" | jq -r '.toolCall.args.CommandLine // empty')
-elif [ -n "$devin_event" ]; then
-  [ "$devin_event" = "PreToolUse" ] || exit 0
-  harness="devin"
-  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
-else
-  harness="cursor"
-  cmd=$(printf '%s' "$input" | jq -r '.command // empty' 2>/dev/null)
+if ! command -v python3 >/dev/null 2>&1; then
+  printf '%s\n' '{"decision":"block","permission":"deny","reason":"pr-gate: python3 is required and missing.","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+  exit 0
 fi
 
-[ -n "$cmd" ] || exit 0
-printf '%s' "$cmd" | grep -qE "$GH_PR_CREATE_INVOCATION_RE" || exit 0
+python3 - "$input" <<'PY'
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
 
-rewrite_command() {
-  printf '%s' "$cmd" | sed -E "s#$GH_PR_CREATE_INVOCATION_RE#$WRAP_TO#g"
-}
+raw = sys.argv[1]
 
-case "$harness" in
-  antigravity)
-    jq -n --arg c "$(rewrite_command)" \
-      '{decision: "ask", reason: "PR gate: verifying code-review stamp before gh pr create", overwrite: {CommandLine: $c}}'
-    ;;
-  devin)
-    jq -n --arg c "$(rewrite_command)" \
-      '{hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: {command: $c}}}'
-    ;;
-  cursor)
-    cd "${DEVIN_PROJECT_DIR:-.}" || exit 0
-    reason=$(bash .agents/hooks/pr-gate-check.sh 2>&1) || {
-      jq -n --arg r "$reason" \
-        '{permission: "deny", agent_message: $r, user_message: "Blocked: run /bstack-code-review on the branch diff before creating the PR."}'
-      exit 0
+
+def combined_deny(message):
+    print(json.dumps({
+        "decision": "block",
+        "permission": "deny",
+        "reason": message,
+        "user_message": message,
+        "agent_message": message,
+    }))
+
+
+try:
+    payload = json.loads(raw)
+except Exception:
+    combined_deny("pr-gate: malformed hook input — denying the command.")
+    raise SystemExit
+if not isinstance(payload, dict):
+    combined_deny("pr-gate: malformed hook input — denying the command.")
+    raise SystemExit
+
+
+def text(value):
+    return value if isinstance(value, str) else ""
+
+
+def first_text(*values):
+    for value in values:
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def first_item(value):
+    if isinstance(value, list) and value and isinstance(value[0], str):
+        return value[0]
+    return ""
+
+
+hook_event = text(payload.get("hookEventName"))
+snake_event = text(payload.get("hook_event_name"))
+tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+
+if tool_call or hook_event:
+    harness = "antigravity"
+elif tool_input:
+    harness = "devin"
+else:
+    harness = "cursor"
+
+if harness == "antigravity":
+    if hook_event and hook_event != "PreToolUse":
+        raise SystemExit
+    raw_command = args.get("CommandLine")
+    cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspacePaths"))
+elif harness == "devin":
+    if snake_event and snake_event != "PreToolUse":
+        raise SystemExit
+    raw_command = tool_input.get("command")
+    cwd = first_text(
+        tool_input.get("workdir"),
+        tool_input.get("cwd"),
+        payload.get("cwd"),
+        os.environ.get("DEVIN_PROJECT_DIR"),
+    )
+else:
+    if snake_event and snake_event != "beforeShellExecution":
+        raise SystemExit
+    raw_command = payload.get("command")
+    cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspace_roots"))
+
+if not isinstance(raw_command, str) or not raw_command.strip():
+    combined_deny("pr-gate: shell hook payload has no command string — denying the command.")
+    raise SystemExit
+command = raw_command
+cwd = cwd or os.getcwd()
+
+
+def allow():
+    if harness == "cursor":
+        print(json.dumps({"permission": "allow"}))
+    elif harness == "devin":
+        print(json.dumps({"decision": "approve"}))
+    else:
+        print(json.dumps({"decision": "allow"}))
+
+
+def deny(message):
+    if harness == "cursor":
+        print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
+    elif harness == "devin":
+        print(json.dumps({"decision": "block", "reason": message}))
+    else:
+        print(json.dumps({"decision": "deny", "reason": message}))
+
+
+def tokens_for(command_text):
+    try:
+        return shlex.split(command_text, posix=True)
+    except ValueError:
+        return command_text.split()
+
+
+def is_gh(token):
+    return token == "gh" or token.endswith("/gh")
+
+
+def creates_pr_api(tokens, index):
+    rest = tokens[index + 1:]
+    if not rest or rest[0] != "api":
+        return False
+    method = ""
+    method_passed = False
+    endpoint = ""
+    has_payload = False
+    graphql_files = []
+    value_options = {
+        "-H", "--header", "-q", "--jq", "-t", "--template",
+        "--cache", "--hostname", "-b", "--branch",
     }
-    echo '{"permission": "allow"}'
-    ;;
-esac
+    field_options = {"-f", "--raw-field", "-F", "--field"}
+    cursor = 1
+    while cursor < len(rest):
+        item = rest[cursor]
+        if item in ("-X", "--method") and cursor + 1 < len(rest):
+            method = rest[cursor + 1]
+            method_passed = True
+            cursor += 2
+            continue
+        if item.startswith("--method="):
+            method = item.split("=", 1)[1]
+            method_passed = True
+        elif item.startswith("-X") and len(item) > 2:
+            method = item[2:]
+            method_passed = True
+        elif item in field_options and cursor + 1 < len(rest):
+            value = rest[cursor + 1]
+            has_payload = True
+            if item in ("-F", "--field") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+            cursor += 2
+            continue
+        elif item.startswith("--raw-field=") or item.startswith("--field="):
+            value = item.split("=", 1)[1]
+            has_payload = True
+            if item.startswith("--field=") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+        elif (item.startswith("-f") or item.startswith("-F")) and len(item) > 2:
+            value = item[2:]
+            has_payload = True
+            if item.startswith("-F") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+        elif item == "--input" and cursor + 1 < len(rest):
+            has_payload = True
+            cursor += 2
+            continue
+        elif item.startswith("--input="):
+            has_payload = True
+        elif item in value_options and cursor + 1 < len(rest):
+            cursor += 2
+            continue
+        elif not item.startswith("-") and not endpoint:
+            endpoint = item
+        cursor += 1
 
-exit 0
+    normalized = endpoint.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    if normalized == "graphql":
+        joined = "\n".join(tokens)
+        if "createPullRequest" in joined:
+            return True
+        for reference in graphql_files:
+            reference_path = reference if os.path.isabs(reference) else os.path.join(cwd, reference)
+            try:
+                graphql_document = open(reference_path, encoding="utf-8").read()
+            except (OSError, UnicodeError, ValueError):
+                return True
+            if "createPullRequest" in graphql_document:
+                return True
+        return False
+    if not normalized.endswith("/pulls"):
+        return False
+    if method_passed:
+        return method.upper() == "POST"
+    return has_payload
+
+def contains_pr_creation(tokens):
+    for index, token in enumerate(tokens):
+        if is_gh(token):
+            if tokens[index + 1:index + 3] == ["pr", "create"]:
+                return True
+            if creates_pr_api(tokens, index):
+                return True
+        if token.rsplit("/", 1)[-1] in {"bash", "sh", "zsh", "dash"}:
+            if index + 2 < len(tokens) and tokens[index + 1] == "-c":
+                if contains_pr_creation(tokens_for(tokens[index + 2])):
+                    return True
+    return False
+
+
+try:
+    tokens = tokens_for(command)
+except Exception:
+    deny("pr-gate: could not parse the shell command — denying the command.")
+    raise SystemExit
+
+if not contains_pr_creation(tokens):
+    allow()
+    raise SystemExit
+
+literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+if not literal:
+    deny("Blocked: only a literal `gh pr create` may open a pull request. Rewritten, quoted, wrapped, or API creation forms are denied.")
+    raise SystemExit
+
+try:
+    top = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+except OSError:
+    deny("Blocked: pr-gate could not resolve the active git worktree.")
+    raise SystemExit
+if top.returncode != 0:
+    deny("Blocked: pr-gate could not resolve the active git worktree from the hook payload cwd.")
+    raise SystemExit
+
+repo_root = top.stdout.decode().strip()
+checker = os.path.join(repo_root, ".agents", "hooks", "pr-gate-check.sh")
+if not os.path.isfile(checker):
+    deny("Blocked: active worktree does not have .agents/hooks/pr-gate-check.sh.")
+    raise SystemExit
+
+result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if result.returncode != 0:
+    reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
+    deny(reason)
+    raise SystemExit
+
+allow()
+PY

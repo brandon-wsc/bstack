@@ -36,8 +36,8 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 1. **`AGENTS.md` SSOT map** — short pointer table + Hard Boundaries + core commands (preserve any existing repo conventions; do not duplicate into `.cursor/rules` or `CLAUDE.md`).
 2. **`docs/adr/`** — active-only ADR directory for architectural/contract decisions (ADR create/rewrite/delete requires human approval).
 3. **`.github/pull_request_template.md`** — `poteto-mode` briefing sections + `ADR:` / `Breaking:` footer.
-4. **CI `conventions` + `secrets` (`gitleaks`)** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), full-history secret scan.
-5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh` + `pr-gate-check.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json`, requiring `code-review-stamp == HEAD` before `gh pr create`.
+4. **CI `conventions`, `pr_gate`, `review_receipt`, and `secrets` (`gitleaks`)** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), hook payload matrix, diff-bound PR review receipt, and full-history secret scan.
+5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, and `pr-gate-stamp.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json` (Claude Code shell wiring is currently not installed), requiring a stamp bound to `HEAD` and the exact reviewed diff before literal `gh pr create`.
 
 ### Optional (recommend based on detected stack)
 - **Self-harness (`verify-<app>`)** — invoke `pstack`'s `/create-verification-skill` so agents have a scripted way to drive the real app and capture Live-Surface Evidence.
@@ -50,15 +50,15 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 ## 3. Apply on an additive branch
 
 1. Cut a fresh branch off the repo's integration branch (`chore/fine-tune-bstack`), using a `git worktree` if another session is active.
-2. Load [`references/pr-gate.md`](references/pr-gate.md) and [`references/ci-and-templates.md`](references/ci-and-templates.md) for exact templates.
+2. Load [`references/pr-gate.md`](references/pr-gate.md) and [`references/ci-and-templates.md`](references/ci-and-templates.md) for exact templates. Copy [`references/test-pr-gate.sh`](references/test-pr-gate.sh) and [`references/check-review-receipt.py`](references/check-review-receipt.py) byte-for-byte into `scripts/`.
 3. **Never overwrite existing rules**:
    - If `AGENTS.md` exists, add only missing sections and preserve repo overrides (such as `dev → main` or merge-commit-only).
    - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks.
-   - Make `.agents/hooks/pr-gate.sh` and `pr-gate-check.sh` executable (`chmod +x`).
+   - Make `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, `pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, and `scripts/check-review-receipt.py` executable (`chmod +x`).
 4. If the user opted into the self-harness and no `verify-*` skill exists, run `pstack`'s `/create-verification-skill`.
 
 ## 4. Verify and hand back
 
-1. Verify every added script/workflow locally where possible (`bash -n .agents/hooks/pr-gate*.sh`, YAML syntax check, and a dry run of `pr-gate-check.sh` confirming it fails closed without a stamp).
+1. Verify every added script/workflow locally where possible (`bash -n .agents/hooks/pr-gate*.sh`, YAML syntax check, `scripts/test-pr-gate.sh`, and a dry run of `pr-gate-check.sh` confirming it fails closed without a stamp).
 2. Run `/bstack-code-review` on the branch diff to verify and stamp `HEAD`.
 3. Hand back the branch/PR via `/bstack-open-pr` (or leave ready for the user to review if there is no remote yet). Never auto-merge.
