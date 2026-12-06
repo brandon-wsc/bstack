@@ -33,11 +33,12 @@ Then enable **bstack** in Antigravity Customizations.
 | `/bstack` | Core engineering mode overlaying `/poteto-mode` (precedence: `repo AGENTS.md > bstack > pstack`). |
 | `/bstack-code-review` | Matt Pocock two-axis parallel review (**Standards + Fowler smells** vs **Spec**) with strict `HEAD` stamping and semantic high-risk `/interrogate` trigger. |
 | `/bstack-open-pr` | Branch check → `/bstack-code-review` stamp → `gh pr create` with ASCII-only Conventional Commit title, `poteto-mode` briefing body, and `ADR:`/`Breaking:` footer. Posts URL and stops; never auto-merges. |
-| `/fine-tune-bstack` | Audits the current repo and opens an additive `chore/fine-tune-bstack` PR with repo-local structural gates (`AGENTS.md`, `pr-gate` hook, CI gates, and `pstack`'s `/create-verification-skill`). Never mutates global `bstack`. |
+| `/bstack-init-repo` | Bootstraps a brand-new repository from scratch (`git init -b main`, Core structural gates, initial commit, `gh repo create`, and GitHub squash-only settings). |
+| `/fine-tune-bstack` | Audits an existing repo and opens an additive `chore/fine-tune-bstack` PR with repo-local structural gates (`AGENTS.md`, `pr-gate` hook, CI gates, and `pstack`'s `/create-verification-skill`). Never mutates global `bstack`. |
 
 ## Quick Start in a New Repo
 
 1. Install `pstack` (and run `/setup-pstack`) and `bstack`.
-2. In your repository, run `/fine-tune-bstack` to scaffold or upgrade repo-local structural gates.
+2. For a brand-new repo, run `/bstack-init-repo`; for an existing repo, run `/fine-tune-bstack`.
 3. For feature/fix work, start tasks with `/bstack`.
 4. Before opening a PR, run `/bstack-open-pr`.

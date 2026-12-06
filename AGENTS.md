@@ -13,7 +13,7 @@ Global, repo-agnostic AI engineering overlay built on top of `pstack`, packaged 
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Canonical terms only — no implementation |
 | Locked decisions (ADR) | [`docs/adr/`](docs/adr/) | Prefer ADR over chat memory |
 | Plugin manifest | [`plugin.json`](plugin.json) | Antigravity bundle metadata; no unknown top-level fields |
-| Skills | [`skills/`](skills/) | `bstack`, `bstack-code-review`, `bstack-open-pr`, `fine-tune-bstack` |
+| Skills | [`skills/`](skills/) | `bstack`, `bstack-code-review`, `bstack-open-pr`, `bstack-init-repo`, `fine-tune-bstack` |
 
 ## Hard boundaries
 

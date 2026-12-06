@@ -1,0 +1,86 @@
+---
+name: bstack-init-repo
+description: "Initialize a brand-new repository from scratch with bstack structural gates (git init -b main, AGENTS.md, CONTEXT.md, docs/adr, pr-gate hooks, CI conventions + gitleaks, initial commit, gh repo create, and GitHub squash-only repo settings). Never mutates global bstack."
+triggers: [user]
+---
+
+# bstack init repo
+
+Bootstrap a **brand-new** repository from zero with `bstack`'s structural gates and GitHub settings. For an **existing** repository, use `/fine-tune-bstack` instead.
+
+**Hard rule:** Never edit global `bstack` files. Reuse templates from [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md) instead of duplicating them.
+
+## 0. Prerequisites (fail closed)
+
+Check that `pstack` is installed (look for `poteto-mode` and `create-verification-skill` in available skills or `~/.gemini/config/plugins/pstack`, `~/.config/devin/skills/poteto-mode`, `~/.agents/skills/poteto-mode`).
+
+If `pstack` is missing, **stop immediately** and reply with:
+
+> `bstack-init-repo` requires `pstack`. Install `pstack` first (https://github.com/cursor/plugins/tree/main/pstack), run `/setup-pstack`, then retry `/bstack-init-repo`.
+
+## 1. Confirm repo parameters
+
+Ask only what the user has not already stated (never guess visibility for a new GitHub repo):
+1. **Repo name & local path** (e.g. `~/Projects/<name>`).
+2. **GitHub visibility**: `public` or `private` (or local-only for now).
+3. **Primary stack**: TS/JS (`pnpm`), Python (`uv`/`pip`), Go, Rust, or generic.
+4. **Optional gates** to include now vs defer to `/fine-tune-bstack` later (contract-drift, CRAP/complexity or path-tiered coverage, boundary lint, advisory `audit-gate`).
+
+## 2. Scaffold locally on `main`
+
+1. Create directory and initialize git:
+   ```bash
+   mkdir -p <path> && git -C <path> init -b main
+   ```
+2. Write stack hygiene files:
+   - Appropriate `.gitignore` for the selected stack.
+   - If using `pnpm`, create `.npmrc` with `minimum-release-age=10080` (7-day release cooldown).
+3. Load [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md) and write the Core structural gates:
+   - `AGENTS.md` (SSOT map + Hard Boundaries + quick commands)
+   - `CONTEXT.md` (empty glossary header ready for domain modeling)
+   - `docs/adr/.gitkeep` (or initial ADR if a hard-to-reverse decision is already made)
+   - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
+   - `.github/workflows/ci.yml` (`conventions` + `gitleaks`, plus any selected optional stack jobs)
+   - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
+
+## 3. Verify locally and make the initial commit
+
+1. Run syntax and fail-closed checks on the hook scripts:
+   ```bash
+   bash -n <path>/.agents/hooks/pr-gate.sh <path>/.agents/hooks/pr-gate-check.sh
+   ```
+2. Stage and create the initial commit on `main`:
+   ```bash
+   git -C <path> add .
+   git -C <path> commit -m "chore(repo): initialize repository with bstack structural gates"
+   ```
+3. Verify `pr-gate-check.sh` fails closed before any stamp exists:
+   ```bash
+   (cd <path> && bash .agents/hooks/pr-gate-check.sh) # expect exit 1: code-review has not run
+   ```
+
+## 4. Create GitHub remote and configure merge settings
+
+Skip this step if the user chose local-only.
+
+1. Create the repository and push `main`:
+   ```bash
+   gh repo create <owner>/<name> --<public|private> --source <path> --remote origin --push
+   ```
+2. Configure squash-only PR merges using PR title and body (matching ADR 0003) and auto-delete merged branches:
+   ```bash
+   gh api -X PATCH repos/<owner>/<name> \
+     -F allow_squash_merge=true \
+     -F allow_merge_commit=false \
+     -F allow_rebase_merge=false \
+     -F delete_branch_on_merge=true \
+     -f squash_merge_commit_title=PR_TITLE \
+     -f squash_merge_commit_message=PR_BODY
+   ```
+   Confirm the returned fields match. Note to the user that `main` branch protection / required status checks can be turned on once the first PR runs CI.
+
+## 5. Hand back
+
+Report:
+- Local path, GitHub URL (if created), and verified hook/settings results.
+- Remind the user: once the first runnable entry point exists, run `pstack`'s `/create-verification-skill` (or `/fine-tune-bstack`) to add a `verify-<app>` self-harness.
