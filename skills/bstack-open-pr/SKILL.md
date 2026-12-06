@@ -18,7 +18,7 @@ Run `git fetch origin <base>` and `git log origin/<base>..HEAD --oneline`:
 - Head branch must match Conventional Branch: `(feat|feature|fix|bugfix|hotfix|release|chore)/lowercase-hyphen-slug`.
 - Diff against `origin/<base>` must be non-empty.
 
-### 2. Run two-axis review and stamp `HEAD`
+### 2. Run two-axis review and stamp the reviewed diff
 
 Run `/bstack-code-review` on the full branch diff (`origin/<base>...HEAD`).
 - Fix any blocking findings, commit, and re-run `/bstack-code-review` so `.agents/hooks/pr-gate-stamp.sh` writes a stamp matching `HEAD` and the exact reviewed diff.

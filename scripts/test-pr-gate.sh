@@ -35,6 +35,8 @@ printf 'two\n' >> "$FIXTURE/file.txt"
 git -C "$FIXTURE" add file.txt
 git -C "$FIXTURE" commit -qm change
 mkdir -p "$FIXTURE/.agents/hooks"
+printf '{"query":"mutation { createPullRequest(input: {}) { clientMutationId } }"}\n' > "$FIXTURE/mutation.json"
+printf '{"query":"query { viewer { login } }"}\n' > "$FIXTURE/query.json"
 cp "$ROOT"/.agents/hooks/pr-gate*.sh "$FIXTURE/.agents/hooks/" 2>/dev/null || true
 chmod +x "$FIXTURE"/.agents/hooks/pr-gate*.sh 2>/dev/null || true
 
@@ -112,6 +114,9 @@ decision = str(data.get("decision", "")).lower()
 permission = str(data.get("permission", "")).lower()
 if decision in {"block", "deny"} or permission == "deny":
     print("protected")
+    raise SystemExit
+if not data:
+    print("allowed")
     raise SystemExit
 rewritten = ""
 specific = data.get("hookSpecificOutput") or {}
@@ -220,19 +225,53 @@ for harness in cursor devin antigravity; do
     expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
   done <<'MATRIX'
 gh pr create --fill
+gh -R o/r pr create --fill
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
 bash -c 'gh pr create --fill'
+bash -lc 'gh pr create --fill'
+bash --noprofile -c 'gh pr create --fill'
+sh -ec 'gh pr create --fill'
+fish -c 'gh pr create --fill'
+ksh -c 'gh pr create --fill'
+`gh pr create --fill`
+env -S 'gh pr create --fill'
+eval 'gh pr create --fill'
 env -u GH_TOKEN gh pr create --fill
+gh pr create; echo done
+gh pr create&&echo done
+gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
+gh -X POST api repos/o/r/pulls -f title=x
+gh --hostname example.com api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql --input mutation.json
+gh api graphql --input=-
 MATRIX
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
 done
+
+payload_for cursor "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/cursor-allow.json"
+python3 - "$TMP/cursor-allow.json" <<'PY' >/dev/null
+import json, sys
+assert json.load(open(sys.argv[1])) == {}
+PY
+ok $? "cursor non-PR commands receive a no-opinion response"
+
+payload_for devin "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/devin-allow.out"
+[ ! -s "$TMP/devin-allow.out" ]
+ok $? "devin non-PR commands receive no approval decision"
+
+payload_for antigravity "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/antigravity-allow.json"
+python3 - "$TMP/antigravity-allow.json" <<'PY' >/dev/null
+import json, sys
+assert json.load(open(sys.argv[1])) == {"decision": "allow"}
+PY
+ok $? "antigravity non-PR commands delegate to default policy"
 
 if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
@@ -245,11 +284,26 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
 command gh pr create --fill
 "gh" pr create --fill
 bash -c 'gh pr create --fill'
+bash -lc 'gh pr create --fill'
+bash --noprofile -c 'gh pr create --fill'
+sh -ec 'gh pr create --fill'
+fish -c 'gh pr create --fill'
+ksh -c 'gh pr create --fill'
+`gh pr create --fill`
+env -S 'gh pr create --fill'
+eval 'gh pr create --fill'
 env -u GH_TOKEN gh pr create --fill
+gh pr create; echo done
+gh pr create&&echo done
+gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
+gh -X POST api repos/o/r/pulls -f title=x
+gh --hostname example.com api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql --input mutation.json
+gh api graphql --input=-
 STRICT_MATRIX
   done
 fi

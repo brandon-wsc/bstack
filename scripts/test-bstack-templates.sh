@@ -65,6 +65,7 @@ for label, path in [('repository CI', '.github/workflows/ci.yml'), ('CI template
     check("branch='${{ github.head_ref }}'" not in text and 'branch="${{ github.head_ref }}"' not in text, f'{label} interpolates head_ref into shell')
     check('scripts/test-pr-gate.sh' in text, f'{label} does not run the pr-gate matrix')
     check('scripts/check-review-receipt.py' in text, f'{label} does not run the review receipt check')
+    check('ref: ${{ github.event.pull_request.base.sha }}' in text, f'{label} does not checkout the trusted base for receipt verification')
     if label == 'repository CI':
         check('scripts/test-bstack-templates.sh' in text, 'repository CI does not check template propagation')
 

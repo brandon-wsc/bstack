@@ -31,7 +31,7 @@ Then enable **bstack** in Antigravity Customizations.
 | Skill | Purpose |
 |-------|---------|
 | `/bstack` | Core engineering mode overlaying `/poteto-mode` (precedence: `repo AGENTS.md > bstack > pstack`). |
-| `/bstack-code-review` | Matt Pocock two-axis parallel review (**Standards + Fowler smells** vs **Spec**) with strict `HEAD` stamping and semantic high-risk `/interrogate` trigger. |
+| `/bstack-code-review` | Matt Pocock two-axis parallel review (**Standards + Fowler smells** vs **Spec**) with diff-bound review stamping and semantic high-risk `/interrogate` trigger. |
 | `/bstack-open-pr` | Branch check → `/bstack-code-review` stamp → `gh pr create` with ASCII-only Conventional Commit title, `poteto-mode` briefing body, and `ADR:`/`Breaking:` footer. Posts URL and stops; never auto-merges. |
 | `/bstack-init-repo` | Bootstraps a brand-new repository from scratch (`git init -b main`, Core structural gates, initial commit, `gh repo create`, and GitHub squash-only settings). |
 | `/fine-tune-bstack` | Audits an existing repo and opens an additive `chore/fine-tune-bstack` PR with repo-local structural gates (`AGENTS.md`, `pr-gate` hook, CI gates, and `pstack`'s `/create-verification-skill`). Never mutates global `bstack`. |

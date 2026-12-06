@@ -99,9 +99,9 @@ cwd = cwd or os.getcwd()
 
 def allow():
     if harness == "cursor":
-        print(json.dumps({"permission": "allow"}))
+        print("{}")
     elif harness == "devin":
-        print(json.dumps({"decision": "approve"}))
+        pass
     else:
         print(json.dumps({"decision": "allow"}))
 
@@ -117,7 +117,9 @@ def deny(message):
 
 def tokens_for(command_text):
     try:
-        return shlex.split(command_text, posix=True)
+        lexer = shlex.shlex(command_text, posix=True, punctuation_chars="();<>|&`")
+        lexer.whitespace_split = True
+        return list(lexer)
     except ValueError:
         return command_text.split()
 
@@ -126,23 +128,42 @@ def is_gh(token):
     return token == "gh" or token.endswith("/gh")
 
 
+def gh_command_segment(tokens, index):
+    segment = []
+    for token in tokens[index + 1:]:
+        if token in {";", "&&", "||", "|"}:
+            break
+        segment.append(token)
+    return segment
+
+
 def creates_pr_api(tokens, index):
-    rest = tokens[index + 1:]
-    if not rest or rest[0] != "api":
+    segment = gh_command_segment(tokens, index)
+    if "api" not in segment:
         return False
+    api_index = segment.index("api")
+    rest = segment[:api_index] + segment[api_index + 1:]
     method = ""
     method_passed = False
     endpoint = ""
     has_payload = False
     graphql_files = []
+    input_files = []
     value_options = {
         "-H", "--header", "-q", "--jq", "-t", "--template",
         "--cache", "--hostname", "-b", "--branch",
     }
     field_options = {"-f", "--raw-field", "-F", "--field"}
-    cursor = 1
+    redirections = {">", ">>", "<", "<<"}
+    cursor = 0
     while cursor < len(rest):
         item = rest[cursor]
+        if item.isdigit() and cursor + 1 < len(rest) and rest[cursor + 1] in redirections:
+            cursor += 1
+            continue
+        if item in redirections and cursor + 1 < len(rest):
+            cursor += 2
+            continue
         if item in ("-X", "--method") and cursor + 1 < len(rest):
             method = rest[cursor + 1]
             method_passed = True
@@ -173,10 +194,12 @@ def creates_pr_api(tokens, index):
                 graphql_files.append(value[len("query=@"):])
         elif item == "--input" and cursor + 1 < len(rest):
             has_payload = True
+            input_files.append(rest[cursor + 1])
             cursor += 2
             continue
         elif item.startswith("--input="):
             has_payload = True
+            input_files.append(item.split("=", 1)[1])
         elif item in value_options and cursor + 1 < len(rest):
             cursor += 2
             continue
@@ -189,7 +212,9 @@ def creates_pr_api(tokens, index):
         joined = "\n".join(tokens)
         if "createPullRequest" in joined:
             return True
-        for reference in graphql_files:
+        for reference in graphql_files + input_files:
+            if reference == "-":
+                return True
             reference_path = reference if os.path.isabs(reference) else os.path.join(cwd, reference)
             try:
                 graphql_document = open(reference_path, encoding="utf-8").read()
@@ -204,17 +229,43 @@ def creates_pr_api(tokens, index):
         return method.upper() == "POST"
     return has_payload
 
+
 def contains_pr_creation(tokens):
     for index, token in enumerate(tokens):
         if is_gh(token):
-            if tokens[index + 1:index + 3] == ["pr", "create"]:
-                return True
+            segment = gh_command_segment(tokens, index)
+            for position in range(len(segment) - 1):
+                if segment[position:position + 2] == ["pr", "create"]:
+                    return True
             if creates_pr_api(tokens, index):
                 return True
-        if token.rsplit("/", 1)[-1] in {"bash", "sh", "zsh", "dash"}:
-            if index + 2 < len(tokens) and tokens[index + 1] == "-c":
-                if contains_pr_creation(tokens_for(tokens[index + 2])):
+        executable = token.rsplit("/", 1)[-1]
+        if executable in {"bash", "sh", "zsh", "dash", "fish", "ksh"}:
+            for option_index in range(index + 1, len(tokens)):
+                option = tokens[option_index]
+                is_command_option = option == "-c" or (
+                    option.startswith("-")
+                    and not option.startswith("--")
+                    and "c" in option[1:]
+                )
+                if is_command_option and option_index + 1 < len(tokens):
+                    if contains_pr_creation(tokens_for(tokens[option_index + 1])):
+                        return True
+        if executable == "env":
+            for option_index in range(index + 1, len(tokens)):
+                option = tokens[option_index]
+                payload = None
+                if option in {"-S", "--split-string"} and option_index + 1 < len(tokens):
+                    payload = tokens[option_index + 1]
+                elif option.startswith("-S") and len(option) > 2:
+                    payload = option[2:]
+                elif option.startswith("--split-string="):
+                    payload = option.split("=", 1)[1]
+                if payload and contains_pr_creation(tokens_for(payload)):
                     return True
+        if token == "eval" and index + 1 < len(tokens):
+            if contains_pr_creation(tokens_for(" ".join(tokens[index + 1:]))):
+                return True
     return False
 
 

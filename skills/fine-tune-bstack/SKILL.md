@@ -60,5 +60,5 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 ## 4. Verify and hand back
 
 1. Verify every added script/workflow locally where possible (`bash -n .agents/hooks/pr-gate*.sh`, YAML syntax check, `scripts/test-pr-gate.sh`, and a dry run of `pr-gate-check.sh` confirming it fails closed without a stamp).
-2. Run `/bstack-code-review` on the branch diff to verify and stamp `HEAD`.
+2. Run `/bstack-code-review` on the branch diff to verify and stamp the reviewed diff.
 3. Hand back the branch/PR via `/bstack-open-pr` (or leave ready for the user to review if there is no remote yet). Never auto-merge.
