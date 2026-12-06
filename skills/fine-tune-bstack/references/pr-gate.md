@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -140,6 +140,7 @@ def tokens_for(command_text):
     try:
         lexer = shlex.shlex(command_text, posix=True, punctuation_chars="();<>|&`")
         lexer.whitespace_split = True
+        lexer.commenters = ""
         return list(lexer)
     except ValueError:
         return command_text.split()
@@ -172,9 +173,14 @@ def creates_pr_api(tokens, index):
     input_files = []
     value_options = {
         "-H", "--header", "-q", "--jq", "-t", "--template",
-        "--cache", "--hostname", "-b", "--branch", "-R", "--repo",
+        "--cache", "--hostname", "-b", "--branch", "-R", "--repo", "-p", "--preview",
     }
     field_options = {"-f", "--raw-field", "-F", "--field"}
+    boolean_options = {
+        "-i", "--include", "--paginate", "--slurp", "--silent", "--verbose",
+        "--allow-escape-sequences", "--help",
+    }
+    unknown_options = []
     redirections = {">", ">>", "<", "<<"}
     cursor = 0
     while cursor < len(rest):
@@ -224,11 +230,32 @@ def creates_pr_api(tokens, index):
         elif item in value_options and cursor + 1 < len(rest):
             cursor += 2
             continue
-        elif not item.startswith("-") and not endpoint:
+        elif item in boolean_options or any(item.startswith(option + "=") for option in boolean_options if option.startswith("--")):
+            pass
+        elif item.startswith("-"):
+            unknown_options.append(item)
+        elif not endpoint:
             endpoint = item
         cursor += 1
 
-    normalized = endpoint.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    def normalized_endpoint(value):
+        return value.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+
+    def creation_endpoint(value):
+        normalized_value = normalized_endpoint(value)
+        return (
+            normalized_value.lstrip("/") == "graphql"
+            or normalized_value.endswith("/graphql")
+            or normalized_value.endswith("/pulls")
+        )
+
+    if unknown_options and any(
+        not item.startswith("-") and creation_endpoint(item)
+        for item in rest
+    ):
+        return True
+
+    normalized = normalized_endpoint(endpoint)
     graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
     if graphql_endpoint:
         joined = "\n".join(tokens)
@@ -263,7 +290,7 @@ def contains_pr_creation(tokens):
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
             for position in range(len(segment) - 1):
-                if segment[position:position + 2] == ["pr", "create"]:
+                if segment[position:position + 2] in (["pr", "create"], ["pr", "new"]):
                     return True
             if creates_pr_api(tokens, index):
                 return True
@@ -307,7 +334,9 @@ if not contains_pr_creation(tokens):
     allow()
     raise SystemExit
 
-literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+plain_literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+literal = plain_literal or sanitized_literal
 shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
 has_command_substitution = re.search(r"\$\(|`", command) is not None
 has_control_operator = any(token in shell_control for token in tokens) or "\n" in command or "\r" in command or has_command_substitution
@@ -315,7 +344,11 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
-creation_options = tokens[3:]
+if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
+    deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
+    raise SystemExit
+
+creation_options = tokens[tokens.index("create") + 1:]
 if any(
     token in {"-R", "--repo"} or token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)
     for token in creation_options

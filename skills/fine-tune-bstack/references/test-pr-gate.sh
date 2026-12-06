@@ -277,6 +277,11 @@ gh --hostname example.com api repos/o/r/pulls -f title=x
 gh -R o/r api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
+gh api repos/o/r/pulls#x -f title=x
+gh api 'repos/o/r/pulls#x' -f title=x
+gh api --preview baptiste repos/o/r/pulls -f title=x
+gh api -p baptiste repos/o/r/pulls -f title=x
+gh pr new --fill
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
@@ -312,6 +317,17 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
   for harness in cursor devin antigravity; do
     expect_hook_allowed "$harness" "gh pr create --fill" "$FIXTURE" "$harness accepts a valid stamp in payload cwd"
+    payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/env-payload.json"
+    outcome=$(GH_REPO=victim/repo bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_REPO retargeting"
+    outcome=$(GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_HOST retargeting"
+    payload_for "$harness" "env -u GH_REPO -u GH_HOST gh pr create --fill" "$FIXTURE" > "$TMP/sanitized-payload.json"
+    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = allowed ]
+    ok $? "$harness allows an explicitly sanitized create"
     while IFS= read -r command; do
       expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
     done <<'STRICT_MATRIX'
@@ -344,6 +360,11 @@ gh --hostname example.com api repos/o/r/pulls -f title=x
 gh -R o/r api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls -f title=x
 gh api repos/o/r/pulls?x=1 -f title=x
+gh api repos/o/r/pulls#x -f title=x
+gh api 'repos/o/r/pulls#x' -f title=x
+gh api --preview baptiste repos/o/r/pulls -f title=x
+gh api -p baptiste repos/o/r/pulls -f title=x
+gh pr new --fill
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
