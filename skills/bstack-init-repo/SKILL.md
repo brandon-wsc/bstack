@@ -38,7 +38,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
 3. Load [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md) and write the Core structural gates:
    - `AGENTS.md` (SSOT map + Hard Boundaries + quick commands)
    - `CONTEXT.md` (empty glossary header ready for domain modeling)
-   - `docs/adr/.gitkeep` (or initial ADR if a hard-to-reverse decision is already made)
+   - `docs/adr/.gitkeep` (only write an initial ADR after the user explicitly approves it)
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
    - `.github/workflows/ci.yml` (`conventions` + `gitleaks`, plus any selected optional stack jobs)
    - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
