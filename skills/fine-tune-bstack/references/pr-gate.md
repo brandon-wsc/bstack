@@ -181,17 +181,24 @@ def has_expansion_syntax(token):
 
 def command_position_indices(tokens):
     positions = {0}
+    command_starters = {";", "&&", "||", "|", "&", "(", ")", "if", "then", "elif", "else", "while", "until", "do", "!"}
     for index, token in enumerate(tokens[:-1]):
-        if token in {";", "&&", "||", "|", "&"}:
+        if token in command_starters:
             positions.add(index + 1)
-    return positions
+    assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+    expanded = set()
+    for position in positions:
+        while position < len(tokens) and assignment.match(tokens[position]):
+            position += 1
+        expanded.add(position)
+    return expanded
 
 
 def dynamic_file_reference(reference):
     if reference in {"-", "/dev/stdin"}:
         return True
     lowered = reference.lower()
-    if re.match(r"^/(dev/fd|proc/self/fd|proc/[0-9]+/fd)/", lowered):
+    if lowered.startswith("/dev/fd/") or (lowered.startswith("/proc/") and "/fd/" in lowered):
         return True
     return has_expansion_syntax(reference)
 
@@ -247,6 +254,8 @@ def creates_pr_api(tokens, index):
             method_passed = True
         elif item.startswith("-X") and len(item) > 2:
             method = item[2:]
+            if method.startswith("="):
+                method = method[1:]
             method_passed = True
         elif item in field_options and cursor + 1 < len(rest):
             value = rest[cursor + 1]
@@ -262,6 +271,8 @@ def creates_pr_api(tokens, index):
                 graphql_files.append(value[len("query=@"):])
         elif (item.startswith("-f") or item.startswith("-F")) and len(item) > 2:
             value = item[2:]
+            if value.startswith("="):
+                value = value[1:]
             has_payload = True
             if item.startswith("-F") and value.startswith("query=@"):
                 graphql_files.append(value[len("query=@"):])

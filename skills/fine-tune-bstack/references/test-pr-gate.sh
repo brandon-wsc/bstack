@@ -349,6 +349,8 @@ gh pr create --fill --title "$(echo x)"
 gh pr create --fill --title $(gh pr create --fill)
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
+gh api -X=POST repos/o/r/pulls -f title=x
+gh api -XPOST repos/o/r/pulls -f title=x
 gh -X POST api repos/o/r/pulls -f title=x
 gh --hostname example.com api repos/o/r/pulls -f title=x
 gh -R o/r api repos/o/r/pulls -f title=x
@@ -363,18 +365,23 @@ gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill
 $GH pr create --fill
+( $GH pr create --fill )
+if true; then $GH pr create --fill; fi
+FOO=bar $GH pr create --fill
 g$H pr create --fill
 printf 'pr create\n' | xargs gh
 gh api $ENDPOINT -f title=x
 gh api -X $METHOD repos/o/r/pulls -f title=x
 gh api graphql -F query=@/dev/stdin
 gh api graphql -F query=@/dev/fd/0
+gh api graphql -F query=@/proc/thread-self/fd/0
 gh api graphql --input /dev/stdin
 gh api graphql -F query=@$MUTATION
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql --input mutation.json
+gh api graphql -F=query=@mutation.json
 gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
 MATRIX
@@ -458,6 +465,8 @@ gh pr create --fill --title "$(echo x)"
 gh pr create --fill --title $(gh pr create --fill)
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
+gh api -X=POST repos/o/r/pulls -f title=x
+gh api -XPOST repos/o/r/pulls -f title=x
 gh -X POST api repos/o/r/pulls -f title=x
 gh --hostname example.com api repos/o/r/pulls -f title=x
 gh -R o/r api repos/o/r/pulls -f title=x
@@ -472,18 +481,23 @@ gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill
 $GH pr create --fill
+( $GH pr create --fill )
+if true; then $GH pr create --fill; fi
+FOO=bar $GH pr create --fill
 g$H pr create --fill
 printf 'pr create\n' | xargs gh
 gh api $ENDPOINT -f title=x
 gh api -X $METHOD repos/o/r/pulls -f title=x
 gh api graphql -F query=@/dev/stdin
 gh api graphql -F query=@/dev/fd/0
+gh api graphql -F query=@/proc/thread-self/fd/0
 gh api graphql --input /dev/stdin
 gh api graphql -F query=@$MUTATION
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql --input mutation.json
+gh api graphql -F=query=@mutation.json
 gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
 STRICT_MATRIX
