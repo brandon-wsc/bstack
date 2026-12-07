@@ -39,6 +39,20 @@ import subprocess
 import sys
 
 raw = sys.argv[1]
+harness = "cursor"
+
+
+def internal_error_hook(exc_type, exc_value, exc_traceback):
+    message = "pr-gate: internal hook error — denying the command."
+    if harness == "devin":
+        print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "antigravity":
+        print(json.dumps({"decision": "deny", "reason": message}))
+    else:
+        print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
+
+
+sys.excepthook = internal_error_hook
 
 
 def is_git_retargeting_name(name):
@@ -186,10 +200,15 @@ def command_position_indices(tokens):
         if token in command_starters:
             positions.add(index + 1)
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+    command_prefixes = {"sudo", "doas", "nice", "time", "exec", "nohup", "command", "builtin", "env", "stdbuf", "setsid"}
     expanded = set()
     for position in positions:
         while position < len(tokens) and assignment.match(tokens[position]):
             position += 1
+        while position < len(tokens) and tokens[position].rsplit("/", 1)[-1] in command_prefixes:
+            position += 1
+            while position < len(tokens) and assignment.match(tokens[position]):
+                position += 1
         expanded.add(position)
     return expanded
 
@@ -426,8 +445,19 @@ def alias_expansion_creates_pr(expansion, aliases, depth=0):
 
 
 def dynamic_command_creates_pr(tokens, index):
+    start = index + 1
+    if tokens[index] == "$" and start < len(tokens) and tokens[start] == "(":
+        depth = 0
+        for close_index in range(start, len(tokens)):
+            if tokens[close_index] == "(":
+                depth += 1
+            elif tokens[close_index] == ")":
+                depth -= 1
+                if depth == 0:
+                    start = close_index + 1
+                    break
     following = []
-    for item in tokens[index + 1:]:
+    for item in tokens[start:]:
         if item in {";", "&&", "||", "|", "&", "(", ")"}:
             break
         following.append(item)
@@ -437,6 +467,130 @@ def dynamic_command_creates_pr(tokens, index):
         first == "pr" and second in {"create", "new"}
         for first, second in zip(following, following[1:])
     )
+
+
+def heredoc_markers(line):
+    markers = []
+    quote = None
+    escaped = False
+    cursor = 0
+    while cursor < len(line):
+        char = line[cursor]
+        if escaped:
+            escaped = False
+            cursor += 1
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            cursor += 1
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            cursor += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            cursor += 1
+            continue
+        if char == "<" and line[cursor:cursor + 3] not in {"<<<"} and line[cursor:cursor + 2] == "<<":
+            scan = cursor + 2
+            strip_tabs = False
+            if scan < len(line) and line[scan] == "-":
+                strip_tabs = True
+                scan += 1
+            while scan < len(line) and line[scan] in " \t":
+                scan += 1
+            delimiter = ""
+            quoted = False
+            if scan < len(line) and line[scan] in {"'", '"'}:
+                quoted = True
+                delimiter_quote = line[scan]
+                scan += 1
+                end = line.find(delimiter_quote, scan)
+                if end != -1:
+                    delimiter = line[scan:end]
+                    scan = end + 1
+            else:
+                end = scan
+                while end < len(line) and line[end] not in " \t;|&<>()":
+                    end += 1
+                delimiter = line[scan:end]
+                scan = end
+            if delimiter:
+                markers.append((delimiter, quoted, strip_tabs))
+            cursor = max(scan, cursor + 2)
+            continue
+        cursor += 1
+    return markers
+
+
+def split_heredocs(command_text):
+    output = []
+    unquoted_bodies = []
+    active = None
+    for line in command_text.splitlines(keepends=True):
+        if active:
+            delimiter, quoted, strip_tabs, body = active
+            end = line.rstrip("\r\n")
+            if strip_tabs:
+                end = end.lstrip("\t")
+            if end == delimiter:
+                if not quoted:
+                    unquoted_bodies.append("".join(body))
+                active = None
+            elif not quoted:
+                body.append(line)
+            continue
+        output.append(line)
+        markers = heredoc_markers(line)
+        if markers:
+            delimiter, quoted, strip_tabs = markers[0]
+            active = (delimiter, quoted, strip_tabs, [])
+    if active and not active[1]:
+        unquoted_bodies.append("".join(active[3]))
+    return "".join(output), unquoted_bodies
+
+
+def command_substitution_bodies(text):
+    bodies = []
+    cursor = 0
+    while cursor < len(text):
+        if text.startswith("$(", cursor):
+            depth = 1
+            scan = cursor + 2
+            quote = None
+            escaped = False
+            while scan < len(text) and depth:
+                char = text[scan]
+                if escaped:
+                    escaped = False
+                elif char == "\\" and quote != "'":
+                    escaped = True
+                elif quote:
+                    if char == quote:
+                        quote = None
+                elif char in {"'", '"'}:
+                    quote = char
+                elif char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                scan += 1
+            end = scan - 1 if depth == 0 else scan
+            bodies.append(text[cursor + 2:end])
+            cursor = scan
+            continue
+        if text[cursor] == "`":
+            end = text.find("`", cursor + 1)
+            if end == -1:
+                bodies.append(text[cursor + 1:])
+                break
+            bodies.append(text[cursor + 1:end])
+            cursor = end + 1
+            continue
+        cursor += 1
+    return bodies
 
 
 def contains_pr_creation(tokens, depth=0):
@@ -465,8 +619,17 @@ def contains_pr_creation(tokens, depth=0):
             if creates_pr_api(tokens, index):
                 return True
         executable = token.rsplit("/", 1)[-1]
-        if executable in {"xargs", "parallel"} and any(is_gh(later) for later in tokens[index + 1:]):
-            return True
+        if executable in {"xargs", "parallel"}:
+            for later_index in range(index + 1, len(tokens)):
+                if not is_gh(tokens[later_index]):
+                    continue
+                words = gh_positional_words(gh_command_segment(tokens, later_index))
+                if not words or has_expansion_syntax(words[0]):
+                    return True
+                if words[0] == "api":
+                    return True
+                if words[0] == "pr" and (len(words) < 2 or words[1] in {"create", "new"} or has_expansion_syntax(words[1])):
+                    return True
         if executable in {"bash", "sh", "zsh", "dash", "fish", "ksh"}:
             for option_index in range(index + 1, len(tokens)):
                 option = tokens[option_index]
@@ -488,17 +651,23 @@ def contains_pr_creation(tokens, depth=0):
                     payload = option[2:]
                 elif option.startswith("--split-string="):
                     payload = option.split("=", 1)[1]
-                if payload and contains_pr_creation(tokens_for(payload)):
+                if payload and contains_pr_creation(tokens_for(payload), depth + 1):
                     return True
         if token == "eval" and index + 1 < len(tokens):
-            if contains_pr_creation(tokens_for(" ".join(tokens[index + 1:]))):
+            if contains_pr_creation(tokens_for(" ".join(tokens[index + 1:])), depth + 1):
                 return True
     return False
 
 
-tokens = tokens_for(command)
+scan_command, unquoted_heredoc_bodies = split_heredocs(command)
+tokens = tokens_for(scan_command)
+heredoc_creation = any(
+    contains_pr_creation(tokens_for(substitution))
+    for body in unquoted_heredoc_bodies
+    for substitution in command_substitution_bodies(body)
+)
 
-if not contains_pr_creation(tokens):
+if not contains_pr_creation(tokens) and not heredoc_creation:
     allow()
     raise SystemExit
 
@@ -542,6 +711,11 @@ if any(
     raise SystemExit
 
 requested_base = ""
+create_value_options = {
+    "-a", "--assignee", "-b", "--body", "-F", "--body-file", "-l", "--label",
+    "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-T", "--template",
+    "-t", "--title", "--recover",
+}
 cursor = 0
 while cursor < len(creation_options):
     option = creation_options[cursor]
@@ -552,6 +726,9 @@ while cursor < len(creation_options):
             deny("Blocked: `gh pr create` has a `--base` option without a value.")
             raise SystemExit
         requested_base = creation_options[cursor + 1]
+        cursor += 2
+        continue
+    if option in create_value_options:
         cursor += 2
         continue
     if option.startswith("--base="):
@@ -588,7 +765,11 @@ if not os.path.isfile(checker):
 check_env = scrubbed_git_env()
 if requested_base:
     check_env["PR_GATE_REQUESTED_BASE"] = requested_base
-result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=check_env)
+try:
+    result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=check_env)
+except OSError:
+    deny("Blocked: pr-gate could not execute the code-review stamp checker.")
+    raise SystemExit
 if result.returncode != 0:
     reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
     deny(reason)
@@ -657,10 +838,19 @@ if not requested_base:
         if configured_base.returncode == 0:
             requested_base = configured_base.stdout.decode(errors="replace").strip()
 if requested_base:
-    resolved_base = optional_git("rev-parse", "--verify", f"{requested_base}^{{commit}}")
-    if resolved_base.returncode != 0:
+    candidates = []
+    if not requested_base.startswith(("origin/", "refs/")):
+        candidates.append(f"origin/{requested_base}")
+    candidates.append(requested_base)
+    resolved_base = None
+    for candidate in candidates:
+        result = optional_git("rev-parse", "--verify", f"{candidate}^{{commit}}")
+        if result.returncode == 0:
+            resolved_base = result.stdout.decode().strip()
+            break
+    if resolved_base is None:
         fail(f"cannot resolve requested PR base '{requested_base}' in the reviewed worktree — re-run /bstack-code-review.")
-    if resolved_base.stdout.decode().strip() != data["base"]:
+    if resolved_base != data["base"]:
         fail(f"requested PR base '{requested_base}' does not resolve to the stamped base commit — re-run /bstack-code-review.")
 
 
@@ -747,7 +937,7 @@ PY
 
 ## `.agents/hooks/pr-gate-stamp.sh`
 
-`pr-gate-stamp.sh <base-ref>` resolves the base commit and `HEAD`, computes their merge-base, refuses an empty diff, and atomically writes the v2 JSON stamp to `$(git rev-parse --git-dir)/code-review-stamp`. The stamp also hashes the git configuration inputs that influence repository and base resolution. On success it prints exactly one receipt line: `bstack-review-receipt: v2 head=<head> base=<base> merge_base=<merge_base> diff_sha256=<hash>`.
+`pr-gate-stamp.sh <base-ref>` resolves the base commit and `HEAD`, preferring `origin/<base-ref>` when that remote branch exists because the pull request targets the remote base, computes their merge-base, refuses an empty diff, and atomically writes the v2 JSON stamp to `$(git rev-parse --git-dir)/code-review-stamp`. The stamp also hashes the git configuration inputs that influence repository and base resolution. On success it prints exactly one receipt line: `bstack-review-receipt: v2 head=<head> base=<base> merge_base=<merge_base> diff_sha256=<hash>`.
 
 ```bash
 #!/bin/bash
@@ -763,7 +953,16 @@ GIT_DIR=$(git rev-parse --git-dir 2>/dev/null) || {
   echo "pr-gate: not inside a git worktree — cannot write code-review stamp." >&2
   exit 1
 }
-base=$(git rev-parse --verify "${base_ref}^{commit}" 2>/dev/null) || {
+resolved_base_ref=$base_ref
+case $base_ref in
+  origin/*|refs/*) ;;
+  *)
+    if git rev-parse --verify "origin/${base_ref}^{commit}" >/dev/null 2>&1; then
+      resolved_base_ref="origin/$base_ref"
+    fi
+    ;;
+esac
+base=$(git rev-parse --verify "${resolved_base_ref}^{commit}" 2>/dev/null) || {
   echo "pr-gate: cannot resolve base ref '$base_ref'." >&2
   exit 1
 }

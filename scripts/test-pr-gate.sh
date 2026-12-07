@@ -232,6 +232,7 @@ gh pr create -R victim/repo --fill
 gh pr create --repo victim/repo --fill
 gh pr create --head otherowner:branch --fill
 gh pr create -H otherbranch --fill
+gh pr create --fill --title -Bmain
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
@@ -270,6 +271,9 @@ gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill
 $GH pr create --fill
+$(echo gh) pr create --fill
+sudo $GH pr create --fill
+command $GH pr create --fill
 ( $GH pr create --fill )
 if true; then $GH pr create --fill; fi
 FOO=bar $GH pr create --fill
@@ -390,12 +394,41 @@ for harness in cursor devin antigravity; do
 done
 
 rm -f "$FIXTURE/.git/code-review-stamp"
+quoted_heredoc_command=$(cat <<'OUTER'
+cat > /tmp/x <<'EOF'
+run gh pr create --fill
+EOF
+OUTER
+)
+unquoted_heredoc_command=$(cat <<'OUTER'
+cat > /tmp/x <<EOF
+run gh pr create --fill
+EOF
+OUTER
+)
+unquoted_heredoc_substitution=$(cat <<'OUTER'
+cat > /tmp/x <<EOF
+$(gh pr create --fill)
+EOF
+OUTER
+)
+fake_heredoc_marker=$(cat <<'OUTER'
+echo '<<EOF'
+gh pr create --fill
+EOF
+OUTER
+)
 for harness in cursor devin antigravity; do
   while IFS= read -r command; do
     expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
   done < <({ printf '%s\n' 'gh pr create --fill'; creation_bypass_matrix; })
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
   expect_hook_allowed "$harness" '$GIT status' "$FIXTURE" "$harness allows unrelated dynamic executables"
+  expect_hook_allowed "$harness" "echo 123 | xargs gh pr checkout" "$FIXTURE" "$harness allows xargs with a complete benign gh command"
+  expect_hook_allowed "$harness" "$quoted_heredoc_command" "$FIXTURE" "$harness allows gh text in a quoted heredoc"
+  expect_hook_allowed "$harness" "$unquoted_heredoc_command" "$FIXTURE" "$harness allows gh text in an unquoted heredoc"
+  expect_hook_protected "$harness" "$unquoted_heredoc_substitution" "$FIXTURE" "$harness denies command substitution in an unquoted heredoc"
+  expect_hook_protected "$harness" "$fake_heredoc_marker" "$FIXTURE" "$harness does not treat quoted text as a heredoc marker"
   expect_hook_allowed "$harness" "gh custom-extension --fill" "$FIXTURE" "$harness allows unknown non-literal gh invocations"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"

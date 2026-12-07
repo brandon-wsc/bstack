@@ -52,10 +52,19 @@ if not requested_base:
         if configured_base.returncode == 0:
             requested_base = configured_base.stdout.decode(errors="replace").strip()
 if requested_base:
-    resolved_base = optional_git("rev-parse", "--verify", f"{requested_base}^{{commit}}")
-    if resolved_base.returncode != 0:
+    candidates = []
+    if not requested_base.startswith(("origin/", "refs/")):
+        candidates.append(f"origin/{requested_base}")
+    candidates.append(requested_base)
+    resolved_base = None
+    for candidate in candidates:
+        result = optional_git("rev-parse", "--verify", f"{candidate}^{{commit}}")
+        if result.returncode == 0:
+            resolved_base = result.stdout.decode().strip()
+            break
+    if resolved_base is None:
         fail(f"cannot resolve requested PR base '{requested_base}' in the reviewed worktree — re-run /bstack-code-review.")
-    if resolved_base.stdout.decode().strip() != data["base"]:
+    if resolved_base != data["base"]:
         fail(f"requested PR base '{requested_base}' does not resolve to the stamped base commit — re-run /bstack-code-review.")
 
 

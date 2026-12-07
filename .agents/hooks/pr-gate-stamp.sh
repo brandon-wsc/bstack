@@ -11,7 +11,16 @@ GIT_DIR=$(git rev-parse --git-dir 2>/dev/null) || {
   echo "pr-gate: not inside a git worktree — cannot write code-review stamp." >&2
   exit 1
 }
-base=$(git rev-parse --verify "${base_ref}^{commit}" 2>/dev/null) || {
+resolved_base_ref=$base_ref
+case $base_ref in
+  origin/*|refs/*) ;;
+  *)
+    if git rev-parse --verify "origin/${base_ref}^{commit}" >/dev/null 2>&1; then
+      resolved_base_ref="origin/$base_ref"
+    fi
+    ;;
+esac
+base=$(git rev-parse --verify "${resolved_base_ref}^{commit}" 2>/dev/null) || {
   echo "pr-gate: cannot resolve base ref '$base_ref'." >&2
   exit 1
 }
