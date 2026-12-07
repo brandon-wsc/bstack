@@ -1,6 +1,6 @@
 # PR, merge, and pre-PR review contract
 
-`bstack` adopts `poteto-mode`'s squash-merge PR workflow and briefing-style PR body (`## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`) plus `ADR:` and `Breaking:` metadata lines, stops after posting the PR URL instead of auto-babysitting, and enforces a hard ban on auto-merge. Pre-PR gating uses a repo-local `pr-gate` hook requiring a v1 `code-review-stamp` from `bstack-code-review` (two-axis Standards/Spec review) that binds `HEAD`, the base commit, their merge-base, and a hash of the exact reviewed diff. The PR body carries the printed `bstack-review-receipt`, and CI recomputes that receipt from the trusted base checkout so a diff altered after review cannot reuse the original receipt. `no-comments` is not bundled or gated.
+`bstack` adopts `poteto-mode`'s squash-merge PR workflow and briefing-style PR body (`## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`) plus `ADR:` and `Breaking:` metadata lines, stops after posting the PR URL instead of auto-babysitting, and enforces a hard ban on auto-merge. Pre-PR gating uses a repo-local `pr-gate` hook requiring a v2 `code-review-stamp` from `bstack-code-review` (two-axis Standards/Spec review) that binds `HEAD`, the base commit, their merge-base, a hash of the exact reviewed diff, and the git configuration inputs that influence repository and base resolution. The PR body carries the printed `bstack-review-receipt`, and CI recomputes that receipt from the trusted base checkout so a diff altered after review cannot reuse the original receipt. `no-comments` is not bundled or gated.
 
 ## Considered Options
 
@@ -11,4 +11,4 @@
 
 ## Consequences
 
-CI `conventions` on new repos gates the head branch name and the ASCII-only Conventional Commit PR title rather than every intermediate commit, `release/vX.Y` hotfixes return to `main` via `cherry-pick`, and existing repos that specify merge-commit-only in their `AGENTS.md` override this default cleanly. Any commit, amend, rebase, or merge-base movement invalidates the review stamp and receipt, so `/bstack-code-review` must run again before `/bstack-open-pr`.
+CI `conventions` on new repos gates the head branch name and the ASCII-only Conventional Commit PR title rather than every intermediate commit, `release/vX.Y` hotfixes return to `main` via `cherry-pick`, and existing repos that specify merge-commit-only in their `AGENTS.md` override this default cleanly. Any commit, amend, rebase, merge-base movement, explicit base mismatch, or post-review change to repository/base resolution configuration invalidates the review stamp and receipt, so `/bstack-code-review` must run again before `/bstack-open-pr`.

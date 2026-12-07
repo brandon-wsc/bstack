@@ -20,6 +20,10 @@ _Avoid_: unit suite, test helper
 A diff-bound receipt written to a worktree's git directory recording the reviewed HEAD, base, merge-base, and diff hash required before a PR may be opened.
 _Avoid_: approval, marker, lock
 
+**Review Receipt**:
+The deterministic `bstack-review-receipt` line copied into a PR body and checked remotely against the PR's exact head, merge-base, and diff hash. It proves consistency between the receipt and diff, not cryptographically that a human-quality review happened.
+_Avoid_: signature, attestation, merge approval
+
 **Two-Axis Review**:
 A diff review split into two independent, unmerged passes — Standards (repository rules and smell baseline) and Spec (requirements and scope) — so neither axis masks findings in the other.
 _Avoid_: general review, combined review

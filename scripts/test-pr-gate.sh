@@ -34,6 +34,11 @@ git -C "$FIXTURE" switch -qc feat/test
 printf 'two\n' >> "$FIXTURE/file.txt"
 git -C "$FIXTURE" add file.txt
 git -C "$FIXTURE" commit -qm change
+git -C "$FIXTURE" switch -qc side main
+printf 'side\n' > "$FIXTURE/side.txt"
+git -C "$FIXTURE" add side.txt
+git -C "$FIXTURE" commit -qm side
+git -C "$FIXTURE" switch -q feat/test
 mkdir -p "$FIXTURE/.agents/hooks"
 printf '{"query":"mutation { createPullRequest(input: {}) { clientMutationId } }"}\n' > "$FIXTURE/mutation.json"
 printf '{"query":"query { viewer { login } }"}\n' > "$FIXTURE/query.json"
@@ -65,16 +70,70 @@ print(hashlib.sha256(b"".join(sorted(records))).hexdigest())
 PY
 }
 
+resolution_hash() {
+  python3 - "$FIXTURE" <<'PY'
+import hashlib, subprocess, sys
+repo = sys.argv[1]
+
+
+def git_bytes(*args):
+    result = subprocess.run(["git", "-C", repo, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise RuntimeError(args[0])
+    return result.stdout
+
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+try:
+    branch = git_bytes("symbolic-ref", "--quiet", "--short", "HEAD").strip()
+except RuntimeError:
+    branch = b""
+raw_config = git_bytes("config", "--null", "--list")
+branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+entries = []
+for record in raw_config.split(b"\0"):
+    if not record or b"\n" not in record:
+        continue
+    key, value = record.split(b"\n", 1)
+    lowered = key.lower()
+    relevant = (
+        lowered.startswith(b"remote.")
+        or lowered.startswith(b"url.")
+        or lowered == b"push.default"
+        or (
+            branch_prefix
+            and lowered.startswith(branch_prefix)
+            and lowered[len(branch_prefix):] in branch_keys
+        )
+    )
+    if relevant:
+        entries.append((key, value))
+digest = hashlib.sha256()
+feed_len_prefixed(digest, branch)
+for key, value in entries:
+    feed_len_prefixed(digest, key)
+    feed_len_prefixed(digest, value)
+print(digest.hexdigest())
+PY
+}
+
 stamp_json() {
   local hash=$1
-  python3 - "$BASE" "$HEAD" "$MERGE_BASE" "$hash" <<'PY'
+  local resolution=$(resolution_hash)
+  python3 - "$BASE" "$HEAD" "$MERGE_BASE" "$hash" "$resolution" <<'PY'
 import json, sys
 print(json.dumps({
-    "version": 1,
+    "version": 2,
     "base": sys.argv[1],
     "head": sys.argv[2],
     "merge_base": sys.argv[3],
     "diff_sha256": sys.argv[4],
+    "resolution_sha256": sys.argv[5],
 }, separators=(",", ":")))
 PY
 }
@@ -179,18 +238,20 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   ok $? "stamp helper writes a stamp"
   if [ "$rc" -eq 0 ]; then
     expected_hash=$(diff_hash)
-    python3 - "$FIXTURE/.git/code-review-stamp" "$BASE" "$HEAD" "$MERGE_BASE" "$expected_hash" <<'PY' >/dev/null
+    expected_resolution=$(resolution_hash)
+    python3 - "$FIXTURE/.git/code-review-stamp" "$BASE" "$HEAD" "$MERGE_BASE" "$expected_hash" "$expected_resolution" <<'PY' >/dev/null
 import json, sys
-path, base, head, merge_base, expected_hash = sys.argv[1:6]
+path, base, head, merge_base, expected_hash, expected_resolution = sys.argv[1:7]
 data = json.load(open(path))
-assert data["version"] == 1
+assert data["version"] == 2
 assert data["base"] == base
 assert data["head"] == head
 assert data["merge_base"] == merge_base
 assert data["diff_sha256"] == expected_hash
+assert data["resolution_sha256"] == expected_resolution
 PY
-    ok $? "stamp binds head, merge base, and diff hash"
-    printf '%s\n' "$stamp_output" | grep -q "^bstack-review-receipt: v1 head=$HEAD merge_base=$MERGE_BASE diff_sha256=$expected_hash$"
+    ok $? "stamp binds head, base, merge base, diff hash, and resolution inputs"
+    printf '%s\n' "$stamp_output" | grep -q "^bstack-review-receipt: v2 head=$HEAD base=$BASE merge_base=$MERGE_BASE diff_sha256=$expected_hash$"
     ok $? "stamp helper prints a review receipt"
     expect_check_pass "valid stamp is accepted"
     git -C "$FIXTURE" config diff.noprefix true
@@ -198,6 +259,10 @@ PY
     expect_check_pass "valid stamp survives local diff configuration"
     git -C "$FIXTURE" config --unset diff.noprefix
     git -C "$FIXTURE" config --unset diff.algorithm
+    git -C "$FIXTURE" config remote.origin.url https://github.com/victim/other.git
+    expect_check_fail "remote configuration mutation after stamping is rejected"
+    git -C "$FIXTURE" config --unset remote.origin.url
+    expect_check_pass "restored resolution configuration is accepted"
   fi
 else
   fail "stamp helper exists"
@@ -294,6 +359,18 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
+gh ${P:-pr} create --fill
+gh pr ${A:-create} --fill
+gh pr create --re${P:-}po=victim/repo --fill
+$GH pr create --fill
+g$H pr create --fill
+printf 'pr create\n' | xargs gh
+gh api $ENDPOINT -f title=x
+gh api -X $METHOD repos/o/r/pulls -f title=x
+gh api graphql -F query=@/dev/stdin
+gh api graphql -F query=@/dev/fd/0
+gh api graphql --input /dev/stdin
+gh api graphql -F query=@$MUTATION
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
@@ -329,6 +406,9 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
   for harness in cursor devin antigravity; do
     expect_hook_allowed "$harness" "gh pr create --fill" "$FIXTURE" "$harness accepts a valid stamp in payload cwd"
+    expect_hook_allowed "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness accepts the stamped explicit base"
+    expect_hook_protected "$harness" "gh pr create --fill --base side" "$FIXTURE" "$harness denies a mismatched explicit base"
+    expect_hook_protected "$harness" "gh pr create --fill -Bside" "$FIXTURE" "$harness denies a concatenated mismatched base flag"
     payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/env-payload.json"
     outcome=$(GH_REPO=victim/repo bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = protected ]
@@ -388,6 +468,18 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
+gh ${P:-pr} create --fill
+gh pr ${A:-create} --fill
+gh pr create --re${P:-}po=victim/repo --fill
+$GH pr create --fill
+g$H pr create --fill
+printf 'pr create\n' | xargs gh
+gh api $ENDPOINT -f title=x
+gh api -X $METHOD repos/o/r/pulls -f title=x
+gh api graphql -F query=@/dev/stdin
+gh api graphql -F query=@/dev/fd/0
+gh api graphql --input /dev/stdin
+gh api graphql -F query=@$MUTATION
 gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
 gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
@@ -404,6 +496,9 @@ if [ -f "$ROOT/scripts/check-review-receipt.py" ]; then
     printf '%s\n' "$receipt" > "$TMP/pr-body"
     python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base main --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
     ok $? "review receipt checker accepts a matching receipt"
+    python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base side --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
+    [ $? -ne 0 ]
+    ok $? "review receipt checker rejects a receipt stamped for another base"
     printf 'no receipt\n' > "$TMP/pr-body"
     python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base main --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
     [ $? -ne 0 ]

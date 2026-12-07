@@ -102,7 +102,7 @@ jobs:
             exit 0
           fi
           if ! printf '%s' "$branch" | grep -qE '^(feat|feature|bugfix|fix|hotfix|release|chore)/[a-z0-9]+([.-][a-z0-9]+)*$'; then
-            echo "::error::branch '$branch' must match (feat|feature|bugfix|fix|hotfix|release|chore)/lowercase-hyphen-slug"
+            echo "::error::branch '$branch' must use lowercase alphanumeric segments separated by hyphens or dots"
             exit 1
           fi
       - name: PR title is Conventional Commit, ASCII-only, <=72 chars

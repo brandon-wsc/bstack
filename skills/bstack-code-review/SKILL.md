@@ -85,4 +85,4 @@ bash .agents/hooks/pr-gate-stamp.sh <base>
 
 The helper writes a JSON stamp binding `HEAD`, the resolved base, their merge-base, and a hash of the reviewed diff. Save its printed `bstack-review-receipt` line for `/bstack-open-pr`. Any new commit, amend, or rebase invalidates the stamp and requires re-running `/bstack-code-review`.
 
-If neither `.agents/hooks/pr-gate-check.sh` nor `.agents/hooks/pr-gate-stamp.sh` exists, the repository has no pr-gate; skip stamping and say so. If `.agents/hooks/pr-gate-check.sh` exists but `.agents/hooks/pr-gate-stamp.sh` does not, stop and ask the owner to run `/fine-tune-bstack` to upgrade the legacy gate. Do not write legacy HEAD-only stamps.
+If neither `.agents/hooks/pr-gate-check.sh` nor `.agents/hooks/pr-gate-stamp.sh` exists, the repository has no pr-gate; skip stamping and say so. If exactly one of them exists, the gate is partial; stop and ask the owner to run `/fine-tune-bstack` to upgrade or repair the legacy gate. Do not write legacy HEAD-only stamps.

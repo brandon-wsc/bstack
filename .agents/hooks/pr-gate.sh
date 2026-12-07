@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -160,6 +161,30 @@ def is_gh(token):
     return token == "gh" or token.endswith("/gh")
 
 
+expansion_chars = frozenset("$`{}*?[]~")
+
+
+def has_expansion_syntax(token):
+    return any(char in token for char in expansion_chars)
+
+
+def command_position_indices(tokens):
+    positions = {0}
+    for index, token in enumerate(tokens[:-1]):
+        if token in {";", "&&", "||", "|", "&"}:
+            positions.add(index + 1)
+    return positions
+
+
+def dynamic_file_reference(reference):
+    if reference in {"-", "/dev/stdin"}:
+        return True
+    lowered = reference.lower()
+    if re.match(r"^/(dev/fd|proc/self/fd|proc/[0-9]+/fd)/", lowered):
+        return True
+    return has_expansion_syntax(reference)
+
+
 def gh_command_segment(tokens, index):
     segment = []
     for token in tokens[index + 1:]:
@@ -265,6 +290,9 @@ def creates_pr_api(tokens, index):
     ):
         return True
 
+    if (method_passed and has_expansion_syntax(method)) or (endpoint and has_expansion_syntax(endpoint)):
+        return True
+
     normalized = normalized_endpoint(endpoint)
     graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
     if graphql_endpoint:
@@ -272,10 +300,13 @@ def creates_pr_api(tokens, index):
         if "createPullRequest" in joined:
             return True
         for reference in graphql_files + input_files:
-            if reference == "-":
+            if dynamic_file_reference(reference):
                 return True
             reference_path = reference if os.path.isabs(reference) else os.path.join(cwd, reference)
             try:
+                reference_stat = os.stat(reference_path)
+                if not stat.S_ISREG(reference_stat.st_mode):
+                    return True
                 graphql_document = open(reference_path, encoding="utf-8").read()
             except (OSError, UnicodeError, ValueError):
                 return True
@@ -319,15 +350,24 @@ def gh_subcommand_pair(segment):
 
 
 def contains_pr_creation(tokens):
+    command_positions = command_position_indices(tokens)
     for index, token in enumerate(tokens):
+        if index in command_positions and has_expansion_syntax(token):
+            return True
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
             subcommands = gh_subcommand_pair(segment)
+            if subcommands and has_expansion_syntax(subcommands[0]):
+                return True
+            if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
+                return True
             if len(subcommands) >= 2 and subcommands[0] == "pr" and subcommands[1] in {"create", "new"}:
                 return True
             if creates_pr_api(tokens, index):
                 return True
         executable = token.rsplit("/", 1)[-1]
+        if executable in {"xargs", "parallel"} and any(is_gh(later) for later in tokens[index + 1:]):
+            return True
         if executable in {"bash", "sh", "zsh", "dash", "fish", "ksh"}:
             for option_index in range(index + 1, len(tokens)):
                 option = tokens[option_index]
@@ -373,6 +413,10 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
+if any(char in command for char in expansion_chars):
+    deny("Blocked: `gh pr create` must use literal arguments. Parameter, brace, tilde, and glob expansions are denied because they can alter the argv after inspection.")
+    raise SystemExit
+
 git_retargeting_env = [name for name in os.environ if is_git_retargeting_name(name)]
 if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
     deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
@@ -398,6 +442,25 @@ if any(
     deny("Blocked: `gh pr create` may not use `-R`/`--repo` or `-H`/`--head`; the review receipt only applies to the current branch in the current repository.")
     raise SystemExit
 
+requested_base = ""
+cursor = 0
+while cursor < len(creation_options):
+    option = creation_options[cursor]
+    if option == "--":
+        break
+    if option in {"-B", "--base"}:
+        if cursor + 1 >= len(creation_options):
+            deny("Blocked: `gh pr create` has a `--base` option without a value.")
+            raise SystemExit
+        requested_base = creation_options[cursor + 1]
+        cursor += 2
+        continue
+    if option.startswith("--base="):
+        requested_base = option.split("=", 1)[1]
+    elif option.startswith("-B") and len(option) > 2:
+        requested_base = option[2:]
+    cursor += 1
+
 try:
     top = subprocess.run(
         ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
@@ -419,7 +482,10 @@ if not os.path.isfile(checker):
     deny("Blocked: active worktree does not have .agents/hooks/pr-gate-check.sh.")
     raise SystemExit
 
-result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=scrubbed_git_env())
+check_env = scrubbed_git_env()
+if requested_base:
+    check_env["PR_GATE_REQUESTED_BASE"] = requested_base
+result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=check_env)
 if result.returncode != 0:
     reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
     deny(reason)

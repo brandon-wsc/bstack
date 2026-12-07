@@ -60,8 +60,8 @@ def main():
         if not records:
             raise RuntimeError("empty diff")
         receipt = (
-            "bstack-review-receipt: v1 "
-            f"head={head} merge_base={merge_base} diff_sha256={digest}"
+            "bstack-review-receipt: v2 "
+            f"head={head} base={base} merge_base={merge_base} diff_sha256={digest}"
         )
         body = pathlib.Path(args.body_file).read_text()
     except (RuntimeError, OSError, ValueError) as error:
