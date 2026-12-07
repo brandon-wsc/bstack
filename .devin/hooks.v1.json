@@ -1,16 +1,14 @@
 {
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "exec",
-        "hooks": [
-          {
-            "type": "command",
-            "command": ".agents/hooks/pr-gate.sh",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
+  "PreToolUse": [
+    {
+      "matcher": "exec",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "root=${DEVIN_PROJECT_DIR:-.}; if [ -x \"$root/.agents/hooks/pr-gate.sh\" ]; then \"$root/.agents/hooks/pr-gate.sh\"; else printf '%s\\n' '{\"decision\":\"block\",\"reason\":\"pr-gate: hook script is missing or not executable.\"}'; fi",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
 }

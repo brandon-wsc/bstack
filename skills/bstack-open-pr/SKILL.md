@@ -1,11 +1,11 @@
 ---
 name: bstack-open-pr
-description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp HEAD, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
+description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp the reviewed HEAD and diff, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
 ---
 
 # bstack open PR
 
-Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (`code-review-stamp == HEAD`), creates the PR, posts the URL, and stops.
+Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (diff-bound `code-review-stamp`), creates the PR, posts the URL, and stops.
 
 ## Sequence
 
@@ -15,13 +15,15 @@ Resolve `<base>` from the repo's `AGENTS.md` / `docs/EXECUTION.md` (default `mai
 
 Run `git fetch origin <base>` and `git log origin/<base>..HEAD --oneline`:
 - Current branch must not be `main`, `master`, or `dev`.
-- Head branch must match Conventional Branch: `(feat|feature|fix|bugfix|hotfix|release|chore)/lowercase-hyphen-slug`.
+- Head branch must match Conventional Branch: `(feat|feature|fix|bugfix|hotfix|release|chore)/` followed by lowercase alphanumeric segments separated by hyphens or dots.
 - Diff against `origin/<base>` must be non-empty.
 
-### 2. Run two-axis review and stamp `HEAD`
+### 2. Run two-axis review and stamp the reviewed diff
 
 Run `/bstack-code-review` on the full branch diff (`origin/<base>...HEAD`).
-- Fix any blocking findings, commit, and re-run `/bstack-code-review` so `$(git rev-parse --git-dir)/code-review-stamp` equals `HEAD`.
+- Fix any blocking findings, commit, and re-run `/bstack-code-review` so the review covers the final `HEAD` and exact branch diff.
+- Push the branch with `git push -u origin HEAD` before stamping when the upstream is not already final. Setting upstream changes resolution inputs, and the stamp deliberately binds those inputs.
+- Run `.agents/hooks/pr-gate-stamp.sh` only after the upstream and remote resolution configuration is final, then copy the printed `bstack-review-receipt` line unchanged into `## Verification` in the PR body.
 - If the review triggers `adversarial review triggered — run /interrogate`, consider running `/interrogate` and noting its result in the PR thread (advisory; does not block stamping).
 
 Any commit, amend, or rebase after stamping invalidates `code-review-stamp` — re-run `/bstack-code-review` before step 4.
@@ -32,7 +34,7 @@ If the diff touches HTTP endpoints, UI, CLI, or worker behavior, ensure you have
 
 ### 4. Push and open the PR
 
-Push the branch (`git push -u origin HEAD`) and create the PR via `gh pr create` (or the harness's built-in PR tool when provided):
+Push the branch if needed (`git push -u origin HEAD`, normally a no-op after step 2) and create the PR via `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` so ambient gh and git environment variables cannot retarget the create. Pass `--base <base>` explicitly. Use `--body-file` for the body because the gate rejects shell expansion in the create argv. In repositories with `pr-gate`, do not use a harness built-in PR tool because the shell hook cannot observe it:
 
 - **Base**: `<base>` (default `main`).
 - **Title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
@@ -57,6 +59,7 @@ Push the branch (`git push -u origin HEAD`) and create the PR via `gh pr create`
 
 ## Verification
 - <real command / verify-<app> run and observed outcome>
+- <exact bstack-review-receipt line printed by pr-gate-stamp.sh, when the repo uses pr-gate>
 
 ADR: <link or N/A>
 Breaking: <yes/no>
@@ -72,4 +75,4 @@ Post the PR URL and stop.
 
 ## When `pr-gate` blocks `gh pr create`
 
-If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD`, then retry `gh pr create`.
+If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing, malformed, or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD` and the exact branch diff, then retry the sanitized `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` command.

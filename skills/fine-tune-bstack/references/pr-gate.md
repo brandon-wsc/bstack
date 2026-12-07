@@ -1,10 +1,12 @@
 # Repo-local `pr-gate` hook templates
 
-Write these files into the target repository and `chmod +x .agents/hooks/pr-gate.sh .agents/hooks/pr-gate-check.sh`.
+Write these files into the target repository and `chmod +x .agents/hooks/pr-gate.sh .agents/hooks/pr-gate-check.sh .agents/hooks/pr-gate-stamp.sh`.
 
 ## `.agents/hooks/pr-gate.sh`
 
-Supports Antigravity (`PreToolUse`), Devin (`PreToolUse`), and Cursor (`beforeShellExecution`). Rewrites `gh pr create` to run through `pr-gate-check.sh` inside the active worktree's shell so worktree `HEAD` is resolved accurately.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command with an explicit `--base`, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form with an explicit `--base`, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers that visibly lead to `pr create`, shell/API creation forms, configured aliases whose exact expansion creates a pull request or runs arbitrary shell, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior because the hook is an orchestration guardrail, not a sandbox. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+
+Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
 ```bash
 #!/bin/bash
@@ -12,83 +14,1087 @@ set -u
 
 input=$(cat)
 
-GH_PR_CREATE_INVOCATION_RE='(^|[;&|`$(])[[:space:]]*gh[[:space:]]+pr[[:space:]]+create([^[:alnum:]_-]|$)'
-WRAP_TO='\1 bash "$(git rev-parse --show-toplevel)/.agents/hooks/pr-gate-check.sh" gh pr create\2'
-
-antigravity_event=$(printf '%s' "$input" | jq -r '.hookEventName // empty' 2>/dev/null)
-devin_event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)
-
-if [ -n "$antigravity_event" ]; then
-  [ "$antigravity_event" = "PreToolUse" ] || exit 0
-  harness="antigravity"
-  cmd=$(printf '%s' "$input" | jq -r '.toolCall.args.CommandLine // empty')
-elif [ -n "$devin_event" ]; then
-  [ "$devin_event" = "PreToolUse" ] || exit 0
-  harness="devin"
-  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty')
-else
-  harness="cursor"
-  cmd=$(printf '%s' "$input" | jq -r '.command // empty' 2>/dev/null)
+if ! command -v python3 >/dev/null 2>&1; then
+  case $input in
+    *'"hookEventName"'*)
+      printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *'"tool_input"'*)
+      printf '%s\n' '{"decision":"block","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *)
+      printf '%s\n' '{"permission":"deny","user_message":"Blocked: pr-gate requires python3.","agent_message":"pr-gate: python3 is required and missing."}'
+      ;;
+  esac
+  exit 0
 fi
 
-[ -n "$cmd" ] || exit 0
-printf '%s' "$cmd" | grep -qE "$GH_PR_CREATE_INVOCATION_RE" || exit 0
+python3 - "$input" <<'PY'
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
 
-rewrite_command() {
-  printf '%s' "$cmd" | sed -E "s#$GH_PR_CREATE_INVOCATION_RE#$WRAP_TO#g"
-}
+raw = sys.argv[1]
+harness = "cursor"
 
-case "$harness" in
-  antigravity)
-    jq -n --arg c "$(rewrite_command)" \
-      '{decision: "ask", reason: "PR gate: verifying code-review stamp before gh pr create", overwrite: {CommandLine: $c}}'
-    ;;
-  devin)
-    jq -n --arg c "$(rewrite_command)" \
-      '{hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: {command: $c}}}'
-    ;;
-  cursor)
-    cd "${DEVIN_PROJECT_DIR:-.}" || exit 0
-    reason=$(bash .agents/hooks/pr-gate-check.sh 2>&1) || {
-      jq -n --arg r "$reason" \
-        '{permission: "deny", agent_message: $r, user_message: "Blocked: run /bstack-code-review on the branch diff before creating the PR."}'
-      exit 0
+
+def internal_error_hook(exc_type, exc_value, exc_traceback):
+    message = "pr-gate: internal hook error — denying the command."
+    if harness == "devin":
+        print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "antigravity":
+        print(json.dumps({"decision": "deny", "reason": message}))
+    else:
+        print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
+    sys.stdout.flush()
+    os._exit(2)
+
+
+sys.excepthook = internal_error_hook
+
+
+def is_git_retargeting_name(name):
+    return (
+        name in {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+            "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR",
+        }
+        or name.startswith("GIT_CONFIG")
+        or name.startswith("GIT_NAMESPACE_")
+    )
+
+
+def scrubbed_git_env():
+    env = os.environ.copy()
+    for name in list(env):
+        if is_git_retargeting_name(name) or name in {"GH_REPO", "GH_HOST"}:
+            env.pop(name, None)
+    return env
+
+
+def combined_deny(message):
+    print(json.dumps({
+        "decision": "block",
+        "permission": "deny",
+        "reason": message,
+        "user_message": message,
+        "agent_message": message,
+    }))
+
+
+try:
+    payload = json.loads(raw)
+except Exception:
+    combined_deny("pr-gate: malformed hook input — denying the command.")
+    raise SystemExit
+if not isinstance(payload, dict):
+    combined_deny("pr-gate: malformed hook input — denying the command.")
+    raise SystemExit
+
+
+def text(value):
+    return value if isinstance(value, str) else ""
+
+
+def first_text(*values):
+    for value in values:
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def first_item(value):
+    if isinstance(value, list) and value and isinstance(value[0], str):
+        return value[0]
+    return ""
+
+
+hook_event = text(payload.get("hookEventName"))
+snake_event = text(payload.get("hook_event_name"))
+tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+
+if tool_call or hook_event:
+    harness = "antigravity"
+elif tool_input or snake_event == "PreToolUse":
+    harness = "devin"
+else:
+    harness = "cursor"
+
+if harness == "antigravity":
+    if hook_event and hook_event != "PreToolUse":
+        raise SystemExit
+    raw_command = args.get("CommandLine")
+    cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspacePaths"))
+elif harness == "devin":
+    if snake_event and snake_event != "PreToolUse":
+        raise SystemExit
+    raw_command = tool_input.get("command")
+    cwd = first_text(
+        tool_input.get("workdir"),
+        tool_input.get("cwd"),
+        payload.get("cwd"),
+        os.environ.get("DEVIN_PROJECT_DIR"),
+    )
+else:
+    if snake_event and snake_event != "beforeShellExecution":
+        raise SystemExit
+    raw_command = payload.get("command")
+    cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspace_roots"))
+
+if not isinstance(raw_command, str) or not raw_command.strip():
+    combined_deny("pr-gate: shell hook payload has no command string — denying the command.")
+    raise SystemExit
+command = raw_command
+cwd = cwd or os.getcwd()
+
+
+def allow():
+    if harness == "cursor":
+        print("{}")
+    elif harness == "devin":
+        pass
+    else:
+        print(json.dumps({"decision": "allow"}))
+
+
+def deny(message):
+    if harness == "cursor":
+        print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
+    elif harness == "devin":
+        print(json.dumps({"decision": "block", "reason": message}))
+    else:
+        print(json.dumps({"decision": "deny", "reason": message}))
+
+
+def tokens_for(command_text):
+    try:
+        lexer = shlex.shlex(command_text, posix=True, punctuation_chars="();<>|&`")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        return command_text.split()
+
+
+def is_gh(token):
+    return token == "gh" or token.endswith("/gh")
+
+
+expansion_chars = frozenset("$`{}*?[]~")
+
+
+def has_expansion_syntax(token):
+    return any(char in token for char in expansion_chars)
+
+
+def command_position_indices(tokens):
+    positions = {0}
+    command_starters = {";", "&&", "||", "|", "&", "(", ")", "if", "then", "elif", "else", "while", "until", "do", "!"}
+    for index, token in enumerate(tokens[:-1]):
+        if token in command_starters:
+            positions.add(index + 1)
+    assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+    command_prefixes = {"sudo", "doas", "nice", "time", "exec", "nohup", "command", "builtin", "env", "stdbuf", "setsid"}
+    expanded = set()
+    for position in positions:
+        while position < len(tokens) and assignment.match(tokens[position]):
+            position += 1
+        while position < len(tokens) and tokens[position].rsplit("/", 1)[-1] in command_prefixes:
+            position += 1
+            while position < len(tokens) and assignment.match(tokens[position]):
+                position += 1
+        expanded.add(position)
+    return expanded
+
+
+def dynamic_file_reference(reference):
+    if reference in {"-", "/dev/stdin"}:
+        return True
+    lowered = reference.lower()
+    if lowered.startswith("/dev/fd/") or (lowered.startswith("/proc/") and "/fd/" in lowered):
+        return True
+    return has_expansion_syntax(reference)
+
+
+def gh_command_segment(tokens, index):
+    segment = []
+    for token in tokens[index + 1:]:
+        if token in {";", "&&", "||", "|"}:
+            break
+        segment.append(token)
+    return segment
+
+
+def creates_pr_api(tokens, index):
+    segment = gh_command_segment(tokens, index)
+    if "api" not in segment:
+        return False
+    api_index = segment.index("api")
+    rest = segment[:api_index] + segment[api_index + 1:]
+    method = ""
+    method_passed = False
+    endpoint = ""
+    has_payload = False
+    graphql_files = []
+    input_files = []
+    value_options = {
+        "-H", "--header", "-q", "--jq", "-t", "--template",
+        "--cache", "--hostname", "-b", "--branch", "-R", "--repo", "-p", "--preview",
     }
-    echo '{"permission": "allow"}'
-    ;;
-esac
+    field_options = {"-f", "--raw-field", "-F", "--field"}
+    boolean_options = {
+        "-i", "--include", "--paginate", "--slurp", "--silent", "--verbose",
+        "--allow-escape-sequences", "--help",
+    }
+    unknown_options = []
+    redirections = {">", ">>", "<", "<<"}
+    cursor = 0
+    while cursor < len(rest):
+        item = rest[cursor]
+        if item.isdigit() and cursor + 1 < len(rest) and rest[cursor + 1] in redirections:
+            cursor += 1
+            continue
+        if item in redirections and cursor + 1 < len(rest):
+            cursor += 2
+            continue
+        if item in ("-X", "--method") and cursor + 1 < len(rest):
+            method = rest[cursor + 1]
+            method_passed = True
+            cursor += 2
+            continue
+        if item.startswith("--method="):
+            method = item.split("=", 1)[1]
+            method_passed = True
+        elif item.startswith("-X") and len(item) > 2:
+            method = item[2:]
+            if method.startswith("="):
+                method = method[1:]
+            method_passed = True
+        elif item in field_options and cursor + 1 < len(rest):
+            value = rest[cursor + 1]
+            has_payload = True
+            if item in ("-F", "--field") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+            cursor += 2
+            continue
+        elif item.startswith("--raw-field=") or item.startswith("--field="):
+            value = item.split("=", 1)[1]
+            has_payload = True
+            if item.startswith("--field=") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+        elif (item.startswith("-f") or item.startswith("-F")) and len(item) > 2:
+            value = item[2:]
+            if value.startswith("="):
+                value = value[1:]
+            has_payload = True
+            if item.startswith("-F") and value.startswith("query=@"):
+                graphql_files.append(value[len("query=@"):])
+        elif item == "--input" and cursor + 1 < len(rest):
+            has_payload = True
+            input_files.append(rest[cursor + 1])
+            cursor += 2
+            continue
+        elif item.startswith("--input="):
+            has_payload = True
+            input_files.append(item.split("=", 1)[1])
+        elif item in value_options and cursor + 1 < len(rest):
+            cursor += 2
+            continue
+        elif item in boolean_options or any(item.startswith(option + "=") for option in boolean_options if option.startswith("--")):
+            pass
+        elif item.startswith("-"):
+            unknown_options.append(item)
+        elif not endpoint:
+            endpoint = item
+        cursor += 1
 
-exit 0
+    def normalized_endpoint(value):
+        return value.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+
+    def creation_endpoint(value):
+        normalized_value = normalized_endpoint(value)
+        return (
+            normalized_value.lstrip("/") == "graphql"
+            or normalized_value.endswith("/graphql")
+            or normalized_value.endswith("/pulls")
+        )
+
+    if unknown_options and any(
+        not item.startswith("-") and creation_endpoint(item)
+        for item in rest
+    ):
+        return True
+
+    if (method_passed and has_expansion_syntax(method)) or (endpoint and has_expansion_syntax(endpoint)):
+        return True
+
+    normalized = normalized_endpoint(endpoint)
+    graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
+    if graphql_endpoint:
+        joined = "\n".join(tokens)
+        if "createPullRequest" in joined:
+            return True
+        for reference in graphql_files + input_files:
+            if dynamic_file_reference(reference):
+                return True
+            reference_path = reference if os.path.isabs(reference) else os.path.join(cwd, reference)
+            try:
+                reference_stat = os.stat(reference_path)
+                if not stat.S_ISREG(reference_stat.st_mode):
+                    return True
+                graphql_document = open(reference_path, encoding="utf-8").read()
+            except (OSError, UnicodeError, ValueError):
+                return True
+            try:
+                parsed_document = json.loads(graphql_document)
+            except json.JSONDecodeError:
+                parsed_document = None
+            if isinstance(parsed_document, dict) and isinstance(parsed_document.get("query"), str):
+                graphql_document = parsed_document["query"]
+            if "createPullRequest" in graphql_document:
+                return True
+        return False
+    if not normalized.endswith("/pulls"):
+        return False
+    if method_passed:
+        return method.upper() == "POST"
+    return has_payload
+
+
+def configured_gh_aliases():
+    try:
+        result = subprocess.run(
+            ["gh", "alias", "list"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ.copy(),
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode != 0:
+        return {}
+    aliases = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        name, expansion = line.split(":", 1)
+        name = name.strip()
+        expansion = expansion.strip()
+        if len(expansion) >= 2 and expansion[0] == expansion[-1] and expansion[0] in {"'", '"'}:
+            expansion = expansion[1:-1]
+        try:
+            parts = shlex.split(name)
+        except ValueError:
+            parts = name.split()
+        if parts and expansion:
+            aliases[tuple(parts)] = expansion
+    return aliases
+
+
+def gh_positional_words(segment, limit=None):
+    value_flags = {"-R", "--repo", "--hostname"}
+    words = []
+    cursor = 0
+    while cursor < len(segment) and (limit is None or len(words) < limit):
+        item = segment[cursor]
+        if item in value_flags and cursor + 1 < len(segment):
+            cursor += 2
+            continue
+        if item.startswith("-R") and len(item) > 2:
+            cursor += 1
+            continue
+        if any(item.startswith(flag + "=") for flag in value_flags if flag.startswith("--")):
+            cursor += 1
+            continue
+        if item.startswith("-"):
+            cursor += 1
+            continue
+        words.append(item)
+        cursor += 1
+    return words
+
+
+def gh_subcommand_pair(segment):
+    return gh_positional_words(segment, 2)
+
+
+def alias_expansion_creates_pr(expansion, aliases, depth=0):
+    if depth > 4:
+        return True
+    if expansion.lstrip().startswith("!"):
+        return True
+    expansion_tokens = tokens_for(expansion)
+    expansion_words = gh_positional_words(expansion_tokens)
+    if len(expansion_words) >= 2 and expansion_words[0] == "pr" and expansion_words[1] in {"create", "new"}:
+        return True
+    if expansion_words and expansion_words[0] == "api" and creates_pr_api(["gh"] + expansion_tokens, 0):
+        return True
+    for alias, target in aliases.items():
+        if tuple(expansion_words[:len(alias)]) == alias:
+            if alias_expansion_creates_pr(target, aliases, depth + 1):
+                return True
+    return False
+
+
+def dynamic_command_creates_pr(tokens, index):
+    start = index + 1
+    if tokens[index] == "$" and start < len(tokens) and tokens[start] == "(":
+        depth = 0
+        for close_index in range(start, len(tokens)):
+            if tokens[close_index] == "(":
+                depth += 1
+            elif tokens[close_index] == ")":
+                depth -= 1
+                if depth == 0:
+                    start = close_index + 1
+                    break
+    following = []
+    for item in tokens[start:]:
+        if item in {";", "&&", "||", "|", "&", "(", ")"}:
+            break
+        following.append(item)
+    return any(
+        first == "pr" and second in {"create", "new"}
+        for first, second in zip(following, following[1:])
+    )
+
+
+def heredoc_markers(line):
+    markers = []
+    quote = None
+    escaped = False
+    cursor = 0
+    while cursor < len(line):
+        char = line[cursor]
+        if escaped:
+            escaped = False
+            cursor += 1
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            cursor += 1
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            cursor += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            cursor += 1
+            continue
+        if char == "<" and line[cursor:cursor + 3] not in {"<<<"} and line[cursor:cursor + 2] == "<<":
+            scan = cursor + 2
+            strip_tabs = False
+            if scan < len(line) and line[scan] == "-":
+                strip_tabs = True
+                scan += 1
+            while scan < len(line) and line[scan] in " \t":
+                scan += 1
+            delimiter = ""
+            quoted = False
+            if scan < len(line) and line[scan] in {"'", '"'}:
+                quoted = True
+                delimiter_quote = line[scan]
+                scan += 1
+                end = line.find(delimiter_quote, scan)
+                if end != -1:
+                    delimiter = line[scan:end]
+                    scan = end + 1
+            else:
+                end = scan
+                while end < len(line) and line[end] not in " \t;|&<>()":
+                    end += 1
+                delimiter = line[scan:end]
+                scan = end
+            if delimiter:
+                markers.append((delimiter, quoted, strip_tabs))
+            cursor = max(scan, cursor + 2)
+            continue
+        cursor += 1
+    return markers
+
+
+def split_heredocs(command_text):
+    output = []
+    unquoted_bodies = []
+    active = None
+    for line in command_text.splitlines(keepends=True):
+        if active:
+            delimiter, quoted, strip_tabs, body = active
+            end = line.rstrip("\r\n")
+            if strip_tabs:
+                end = end.lstrip("\t")
+            if end == delimiter:
+                if not quoted:
+                    unquoted_bodies.append("".join(body))
+                active = None
+            elif not quoted:
+                body.append(line)
+            continue
+        output.append(line)
+        markers = heredoc_markers(line)
+        if markers:
+            delimiter, quoted, strip_tabs = markers[0]
+            active = (delimiter, quoted, strip_tabs, [])
+    if active and not active[1]:
+        unquoted_bodies.append("".join(active[3]))
+    return "".join(output), unquoted_bodies
+
+
+def command_substitution_bodies(text):
+    bodies = []
+    cursor = 0
+    while cursor < len(text):
+        if text.startswith("$(", cursor):
+            depth = 1
+            scan = cursor + 2
+            quote = None
+            escaped = False
+            while scan < len(text) and depth:
+                char = text[scan]
+                if escaped:
+                    escaped = False
+                elif char == "\\" and quote != "'":
+                    escaped = True
+                elif quote:
+                    if char == quote:
+                        quote = None
+                elif char in {"'", '"'}:
+                    quote = char
+                elif char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                scan += 1
+            end = scan - 1 if depth == 0 else scan
+            bodies.append(text[cursor + 2:end])
+            cursor = scan
+            continue
+        if text[cursor] == "`":
+            end = text.find("`", cursor + 1)
+            if end == -1:
+                bodies.append(text[cursor + 1:])
+                break
+            bodies.append(text[cursor + 1:end])
+            cursor = end + 1
+            continue
+        cursor += 1
+    return bodies
+
+
+def contains_pr_creation(tokens, depth=0):
+    command_positions = command_position_indices(tokens)
+    alias_cache = {}
+    for index, token in enumerate(tokens):
+        if depth < 5 and ("$" in token or "`" in token) and contains_pr_creation(tokens_for(token), depth + 1):
+            return True
+        if index in command_positions and has_expansion_syntax(token) and dynamic_command_creates_pr(tokens, index):
+            return True
+        if is_gh(token):
+            segment = gh_command_segment(tokens, index)
+            if "aliases" not in alias_cache:
+                alias_cache["aliases"] = configured_gh_aliases()
+            positional_words = gh_positional_words(segment)
+            for alias, expansion in alias_cache["aliases"].items():
+                if tuple(positional_words[:len(alias)]) == alias and alias_expansion_creates_pr(expansion, alias_cache["aliases"]):
+                    return True
+            subcommands = gh_subcommand_pair(segment)
+            if subcommands and has_expansion_syntax(subcommands[0]):
+                return True
+            if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
+                return True
+            if len(subcommands) >= 2 and subcommands[0] == "pr" and subcommands[1] in {"create", "new"}:
+                return True
+            if creates_pr_api(tokens, index):
+                return True
+        executable = token.rsplit("/", 1)[-1]
+        if executable in {"xargs", "parallel"}:
+            for later_index in range(index + 1, len(tokens)):
+                if not is_gh(tokens[later_index]):
+                    continue
+                words = gh_positional_words(gh_command_segment(tokens, later_index))
+                if not words or has_expansion_syntax(words[0]):
+                    return True
+                if words[0] == "api":
+                    return True
+                if words[0] == "pr" and (len(words) < 2 or words[1] in {"create", "new"} or has_expansion_syntax(words[1])):
+                    return True
+        if executable in {"bash", "sh", "zsh", "dash", "fish", "ksh"}:
+            for option_index in range(index + 1, len(tokens)):
+                option = tokens[option_index]
+                is_command_option = option == "-c" or (
+                    option.startswith("-")
+                    and not option.startswith("--")
+                    and "c" in option[1:]
+                )
+                if is_command_option and option_index + 1 < len(tokens):
+                    if contains_pr_creation(tokens_for(tokens[option_index + 1]), depth + 1):
+                        return True
+        if executable == "env":
+            for option_index in range(index + 1, len(tokens)):
+                option = tokens[option_index]
+                payload = None
+                if option in {"-S", "--split-string"} and option_index + 1 < len(tokens):
+                    payload = tokens[option_index + 1]
+                elif option.startswith("-S") and len(option) > 2:
+                    payload = option[2:]
+                elif option.startswith("--split-string="):
+                    payload = option.split("=", 1)[1]
+                if payload and contains_pr_creation(tokens_for(payload), depth + 1):
+                    return True
+        if token == "eval" and index + 1 < len(tokens):
+            if contains_pr_creation(tokens_for(" ".join(tokens[index + 1:])), depth + 1):
+                return True
+    return False
+
+
+scan_command, unquoted_heredoc_bodies = split_heredocs(command)
+tokens = tokens_for(scan_command)
+heredoc_creation = any(
+    contains_pr_creation(tokens_for(substitution))
+    for body in unquoted_heredoc_bodies
+    for substitution in command_substitution_bodies(body)
+)
+
+if not contains_pr_creation(tokens) and not heredoc_creation:
+    allow()
+    raise SystemExit
+
+plain_literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+-u[ \t]+GIT_DIR[ \t]+-u[ \t]+GIT_WORK_TREE[ \t]+-u[ \t]+GH_CONFIG_DIR[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+literal = plain_literal or sanitized_literal
+shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
+has_command_substitution = re.search(r"\$\(|`", command) is not None
+has_control_operator = any(token in shell_control for token in tokens) or "\n" in command or "\r" in command or has_command_substitution
+if not literal or has_control_operator:
+    deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
+    raise SystemExit
+
+if any(char in command for char in expansion_chars):
+    deny("Blocked: `gh pr create` must use literal arguments. Parameter, brace, tilde, and glob expansions are denied because they can alter the argv after inspection.")
+    raise SystemExit
+
+git_retargeting_env = [name for name in os.environ if is_git_retargeting_name(name)]
+if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
+    deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
+    raise SystemExit
+if sanitized_literal:
+    git_retargeting_env = [
+        name for name in git_retargeting_env
+        if name not in {"GIT_DIR", "GIT_WORK_TREE", "GH_CONFIG_DIR"}
+    ]
+if git_retargeting_env:
+    deny("Blocked: unset git and gh configuration environment overrides before opening a pull request so the command cannot be retargeted outside this repository.")
+    raise SystemExit
+
+creation_options = tokens[tokens.index("create") + 1:]
+if any(
+    token in {"-R", "--repo", "-H", "--head"}
+    or token.startswith("--repo=")
+    or token.startswith("--head=")
+    or (token.startswith("-R") and len(token) > 2)
+    or (token.startswith("-H") and len(token) > 2)
+    for token in creation_options
+):
+    deny("Blocked: `gh pr create` may not use `-R`/`--repo` or `-H`/`--head`; the review receipt only applies to the current branch in the current repository.")
+    raise SystemExit
+
+requested_base = ""
+create_value_options = {
+    "-a", "--assignee", "-b", "--body", "-F", "--body-file", "-l", "--label",
+    "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-T", "--template",
+    "-t", "--title", "--recover",
+}
+cursor = 0
+while cursor < len(creation_options):
+    option = creation_options[cursor]
+    if option == "--":
+        break
+    if option in {"-B", "--base"}:
+        if cursor + 1 >= len(creation_options):
+            deny("Blocked: `gh pr create` has a `--base` option without a value.")
+            raise SystemExit
+        requested_base = creation_options[cursor + 1]
+        cursor += 2
+        continue
+    if option in create_value_options:
+        cursor += 2
+        continue
+    if option.startswith("--base="):
+        requested_base = option.split("=", 1)[1]
+    elif option.startswith("-B") and len(option) > 2:
+        requested_base = option[2:]
+    cursor += 1
+
+if not requested_base:
+    deny("Blocked: `gh pr create` must pass `--base` explicitly so the pull-request base is bound to the reviewed diff.")
+    raise SystemExit
+
+try:
+    top = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        env=scrubbed_git_env(),
+    )
+except OSError:
+    deny("Blocked: pr-gate could not resolve the active git worktree.")
+    raise SystemExit
+if top.returncode != 0:
+    deny("Blocked: pr-gate could not resolve the active git worktree from the hook payload cwd.")
+    raise SystemExit
+
+repo_root = top.stdout.decode().strip()
+checker = os.path.join(repo_root, ".agents", "hooks", "pr-gate-check.sh")
+if not os.path.isfile(checker):
+    deny("Blocked: active worktree does not have .agents/hooks/pr-gate-check.sh.")
+    raise SystemExit
+
+check_env = scrubbed_git_env()
+if requested_base:
+    check_env["PR_GATE_REQUESTED_BASE"] = requested_base
+try:
+    result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=check_env)
+except OSError:
+    deny("Blocked: pr-gate could not execute the code-review stamp checker.")
+    raise SystemExit
+if result.returncode != 0:
+    reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
+    deny(reason)
+    raise SystemExit
+
+allow()
+PY
 ```
 
 ## `.agents/hooks/pr-gate-check.sh`
 
-Strictly verifies `code-review-stamp == HEAD` in the worktree where `gh pr create` executes.
+Strictly verifies the v2 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=2`, `base`, `head`, `merge_base`, `diff_sha256`, and `resolution_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`, and any post-review change to remotes, URL rewrites, branch upstreams, or `gh-merge-base` resolution inputs. When `--base` or branch `gh-merge-base` is available, the resolved base commit must equal the stamped base.
 
 ```bash
 #!/bin/bash
 set -u
 
-GIT_DIR=$(git rev-parse --git-dir 2>/dev/null) || {
-  echo "pr-gate: not inside a git worktree — cannot verify code-review stamp." >&2
+fail() {
+  echo "pr-gate: $1" >&2
   exit 1
 }
-HEAD=$(git rev-parse HEAD 2>/dev/null) || {
-  echo "pr-gate: cannot resolve HEAD — cannot verify code-review stamp." >&2
-  exit 1
-}
+
+command -v python3 >/dev/null 2>&1 || fail "python3 is required to verify the code-review stamp."
+
+GIT_DIR=$(git rev-parse --git-dir 2>/dev/null) || fail "not inside a git worktree — cannot verify code-review stamp."
+HEAD=$(git rev-parse HEAD 2>/dev/null) || fail "cannot resolve HEAD — cannot verify code-review stamp."
 
 stamp="$GIT_DIR/code-review-stamp"
-if [ ! -f "$stamp" ]; then
-  echo "pr-gate: code-review has not run on this branch — run /bstack-code-review." >&2
-  exit 1
-fi
-if [ "$(cat "$stamp")" != "$HEAD" ]; then
-  echo "pr-gate: code-review stamped $(cat "$stamp"), which is not HEAD ($HEAD) — re-run /bstack-code-review." >&2
+[ -f "$stamp" ] || fail "code-review has not run on this branch — run /bstack-code-review."
+
+python3 - "$stamp" "$HEAD" <<'PY' || exit 1
+import hashlib, json, os, subprocess, sys
+
+stamp_path, head = sys.argv[1:3]
+
+def fail(message):
+    print(f"pr-gate: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+try:
+    data = json.loads(open(stamp_path).read())
+except (OSError, json.JSONDecodeError):
+    fail("code-review stamp is malformed — re-run /bstack-code-review.")
+
+if not isinstance(data, dict) or data.get("version") != 2:
+    fail("code-review stamp is not a v2 stamp — re-run /bstack-code-review.")
+
+required = ("base", "head", "merge_base", "diff_sha256", "resolution_sha256")
+if any(not isinstance(data.get(key), str) or not data.get(key) for key in required):
+    fail("code-review stamp is missing required fields — re-run /bstack-code-review.")
+
+if data["head"] != head:
+    fail(f"code-review stamped head {data['head']}, which is not HEAD ({head}) — re-run /bstack-code-review.")
+
+
+def optional_git(*args):
+    return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+requested_base = os.environ.get("PR_GATE_REQUESTED_BASE", "")
+if not requested_base:
+    branch_result = optional_git("symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = branch_result.stdout.decode(errors="replace").strip() if branch_result.returncode == 0 else ""
+    if branch:
+        configured_base = optional_git("config", "--get", f"branch.{branch}.gh-merge-base")
+        if configured_base.returncode == 0:
+            requested_base = configured_base.stdout.decode(errors="replace").strip()
+if requested_base:
+    candidates = []
+    if not requested_base.startswith(("origin/", "refs/")):
+        candidates.append(f"origin/{requested_base}")
+    candidates.append(requested_base)
+    resolved_base = None
+    for candidate in candidates:
+        result = optional_git("rev-parse", "--verify", f"{candidate}^{{commit}}")
+        if result.returncode == 0:
+            resolved_base = result.stdout.decode().strip()
+            break
+    if resolved_base is None:
+        fail(f"cannot resolve requested PR base '{requested_base}' in the reviewed worktree — re-run /bstack-code-review.")
+    if resolved_base != data["base"]:
+        fail(f"requested PR base '{requested_base}' does not resolve to the stamped base commit — re-run /bstack-code-review.")
+
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        fail("cannot recompute the reviewed diff — re-run /bstack-code-review.")
+    return result.stdout
+
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+def resolution_inputs_digest():
+    branch_result = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else b""
+    raw_config = git("config", "--null", "--list")
+    branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+    branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+    entries = []
+    for record in raw_config.split(b"\0"):
+        if not record or b"\n" not in record:
+            continue
+        key, value = record.split(b"\n", 1)
+        lowered = key.lower()
+        relevant = (
+            lowered.startswith(b"remote.")
+            or lowered.startswith(b"url.")
+            or lowered == b"push.default"
+            or (
+                branch_prefix
+                and lowered.startswith(branch_prefix)
+                and lowered[len(branch_prefix):] in branch_keys
+            )
+        )
+        if relevant:
+            entries.append((key, value))
+    digest = hashlib.sha256()
+    feed_len_prefixed(digest, branch)
+    for key, value in entries:
+        feed_len_prefixed(digest, key)
+        feed_len_prefixed(digest, value)
+    return digest.hexdigest()
+
+
+resolution_digest = resolution_inputs_digest()
+if resolution_digest != data["resolution_sha256"]:
+    fail("git remote, branch upstream, URL rewrite, or gh resolution configuration changed after review — re-run /bstack-code-review.")
+
+merge_base = git("merge-base", data["base"], head).decode().strip()
+if merge_base != data["merge_base"]:
+    fail(
+        f"code-review stamp merge-base {data['merge_base']} does not match "
+        f"{data['base']}...HEAD ({merge_base}) — re-run /bstack-code-review."
+    )
+
+raw_diff = git("diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head)
+try:
+    digest, _records = canonical_diff_digest(raw_diff)
+except ValueError:
+    fail("cannot canonicalize the reviewed diff — re-run /bstack-code-review.")
+if digest != data["diff_sha256"]:
+    fail("code-review stamp diff hash does not match the current diff — re-run /bstack-code-review.")
+PY
+```
+
+## `.agents/hooks/pr-gate-stamp.sh`
+
+`pr-gate-stamp.sh <base-ref>` resolves the base commit and `HEAD`, preferring `origin/<base-ref>` when that remote branch exists because the pull request targets the remote base, computes their merge-base, refuses an empty diff, and atomically writes the v2 JSON stamp to `$(git rev-parse --git-dir)/code-review-stamp`. The stamp also hashes the git configuration inputs that influence repository and base resolution. On success it prints exactly one receipt line: `bstack-review-receipt: v2 head=<head> base=<base> merge_base=<merge_base> diff_sha256=<hash>`.
+
+```bash
+#!/bin/bash
+set -u
+
+base_ref=${1:-}
+if [ -z "$base_ref" ]; then
+  echo "pr-gate: usage: pr-gate-stamp.sh <base-ref>" >&2
   exit 1
 fi
 
-[ $# -eq 0 ] || exec "$@"
+GIT_DIR=$(git rev-parse --git-dir 2>/dev/null) || {
+  echo "pr-gate: not inside a git worktree — cannot write code-review stamp." >&2
+  exit 1
+}
+resolved_base_ref=$base_ref
+case $base_ref in
+  origin/*|refs/*) ;;
+  *)
+    if git rev-parse --verify "origin/${base_ref}^{commit}" >/dev/null 2>&1; then
+      resolved_base_ref="origin/$base_ref"
+    fi
+    ;;
+esac
+base=$(git rev-parse --verify "${resolved_base_ref}^{commit}" 2>/dev/null) || {
+  echo "pr-gate: cannot resolve base ref '$base_ref'." >&2
+  exit 1
+}
+head=$(git rev-parse --verify HEAD 2>/dev/null) || {
+  echo "pr-gate: cannot resolve HEAD." >&2
+  exit 1
+}
+merge_base=$(git merge-base "$base" "$head" 2>/dev/null) || {
+  echo "pr-gate: cannot compute merge-base of $base_ref and HEAD." >&2
+  exit 1
+}
+
+computed=$(python3 - "$merge_base" "$head" <<'PY'
+import hashlib, subprocess, sys
+merge_base, head = sys.argv[1:3]
+
+
+def git_bytes(*args):
+    result = subprocess.run(
+        ["git", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(args[0])
+    return result.stdout
+
+
+def canonical_diff_digest(raw):
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError("malformed raw diff")
+    records = []
+    for index in range(0, len(fields), 2):
+        records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+    return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
+
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+def resolution_inputs_digest():
+    try:
+        branch = git_bytes("symbolic-ref", "--quiet", "--short", "HEAD").strip()
+    except RuntimeError:
+        branch = b""
+    raw_config = git_bytes("config", "--null", "--list")
+    branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+    branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+    entries = []
+    for record in raw_config.split(b"\0"):
+        if not record or b"\n" not in record:
+            continue
+        key, value = record.split(b"\n", 1)
+        lowered = key.lower()
+        relevant = (
+            lowered.startswith(b"remote.")
+            or lowered.startswith(b"url.")
+            or lowered == b"push.default"
+            or (
+                branch_prefix
+                and lowered.startswith(branch_prefix)
+                and lowered[len(branch_prefix):] in branch_keys
+            )
+        )
+        if relevant:
+            entries.append((key, value))
+    digest = hashlib.sha256()
+    feed_len_prefixed(digest, branch)
+    for key, value in entries:
+        feed_len_prefixed(digest, key)
+        feed_len_prefixed(digest, value)
+    return digest.hexdigest()
+
+
+try:
+    raw_diff = git_bytes(
+        "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head
+    )
+    digest, records = canonical_diff_digest(raw_diff)
+    if not records:
+        raise ValueError("empty diff")
+    print(digest)
+    print(resolution_inputs_digest())
+except (RuntimeError, ValueError):
+    raise SystemExit(1)
+PY
+) || {
+  echo "pr-gate: refusing to stamp an empty diff, or python3/git diff-tree failed." >&2
+  exit 1
+}
+hash=$(printf '%s\n' "$computed" | sed -n '1p')
+resolution_hash=$(printf '%s\n' "$computed" | sed -n '2p')
+if [ -z "$hash" ] || [ -z "$resolution_hash" ]; then
+  echo "pr-gate: python3 returned incomplete stamp data." >&2
+  exit 1
+fi
+
+stamp="$GIT_DIR/code-review-stamp"
+tmp=$(mktemp "${stamp}.XXXXXX") || {
+  echo "pr-gate: cannot create a temporary stamp file." >&2
+  exit 1
+}
+python3 - "$tmp" "$base" "$head" "$merge_base" "$hash" "$resolution_hash" <<'PY' || {
+import json, sys
+path, base, head, merge_base, digest, resolution_digest = sys.argv[1:7]
+with open(path, "w") as handle:
+    json.dump({
+        "version": 2,
+        "base": base,
+        "head": head,
+        "merge_base": merge_base,
+        "diff_sha256": digest,
+        "resolution_sha256": resolution_digest,
+    }, handle, separators=(",", ":"))
+    handle.write("\n")
+PY
+  rm -f "$tmp"
+  echo "pr-gate: python3 failed while writing the stamp." >&2
+  exit 1
+}
+mv -f "$tmp" "$stamp" || {
+  rm -f "$tmp"
+  echo "pr-gate: cannot install the stamp." >&2
+  exit 1
+}
+
+printf 'bstack-review-receipt: v2 head=%s base=%s merge_base=%s diff_sha256=%s\n' "$head" "$base" "$merge_base" "$hash"
 ```
 
 ## Harness wiring
@@ -104,7 +1110,7 @@ fi
         "hooks": [
           {
             "type": "command",
-            "command": "./hooks/pr-gate.sh",
+            "command": "if [ -x .agents/hooks/pr-gate.sh ]; then .agents/hooks/pr-gate.sh; elif [ -x ./hooks/pr-gate.sh ]; then ./hooks/pr-gate.sh; else printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"pr-gate: hook script is missing or not executable.\"}'; fi",
             "timeout": 10
           }
         ]
@@ -118,20 +1124,18 @@ fi
 
 ```json
 {
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "exec",
-        "hooks": [
-          {
-            "type": "command",
-            "command": ".agents/hooks/pr-gate.sh",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
+  "PreToolUse": [
+    {
+      "matcher": "exec",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "root=${DEVIN_PROJECT_DIR:-.}; if [ -x \"$root/.agents/hooks/pr-gate.sh\" ]; then \"$root/.agents/hooks/pr-gate.sh\"; else printf '%s\\n' '{\"decision\":\"block\",\"reason\":\"pr-gate: hook script is missing or not executable.\"}'; fi",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
 }
 ```
 
@@ -143,7 +1147,8 @@ fi
   "hooks": {
     "beforeShellExecution": [
       {
-        "command": ".agents/hooks/pr-gate.sh"
+        "command": ".agents/hooks/pr-gate.sh",
+        "failClosed": true
       }
     ]
   }

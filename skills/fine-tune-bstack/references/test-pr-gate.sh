@@ -1,0 +1,592 @@
+#!/bin/bash
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+failures=0
+
+pass() {
+  printf 'PASS %s\n' "$1"
+}
+
+fail() {
+  printf 'FAIL %s\n' "$1"
+  failures=$((failures + 1))
+}
+
+ok() {
+  if [ "$1" -eq 0 ]; then
+    pass "$2"
+  else
+    fail "$2"
+  fi
+}
+
+FIXTURE="$TMP/repo"
+git init -q -b main "$FIXTURE"
+git -C "$FIXTURE" config user.email test@example.com
+git -C "$FIXTURE" config user.name Test
+printf 'one\n' > "$FIXTURE/file.txt"
+git -C "$FIXTURE" add file.txt
+git -C "$FIXTURE" commit -qm initial
+git -C "$FIXTURE" switch -qc feat/test
+printf 'two\n' >> "$FIXTURE/file.txt"
+git -C "$FIXTURE" add file.txt
+git -C "$FIXTURE" commit -qm change
+git -C "$FIXTURE" switch -qc side main
+printf 'side\n' > "$FIXTURE/side.txt"
+git -C "$FIXTURE" add side.txt
+git -C "$FIXTURE" commit -qm side
+git -C "$FIXTURE" switch -q feat/test
+mkdir -p "$FIXTURE/.agents/hooks"
+printf '{"query":"mutation { createPullRequest(input: {}) { clientMutationId } }"}\n' > "$FIXTURE/mutation.json"
+printf '{"query":"query { viewer { login } }"}\n' > "$FIXTURE/query.json"
+printf '%s\n' '{"query":"mutation { createPull\u0052equest(input: {}) { clientMutationId } }"}' > "$FIXTURE/mutation-escaped.json"
+cp "$ROOT"/.agents/hooks/pr-gate*.sh "$FIXTURE/.agents/hooks/" 2>/dev/null || true
+chmod +x "$FIXTURE"/.agents/hooks/pr-gate*.sh 2>/dev/null || true
+
+BASE=$(git -C "$FIXTURE" rev-parse main)
+HEAD=$(git -C "$FIXTURE" rev-parse HEAD)
+MERGE_BASE=$(git -C "$FIXTURE" merge-base main HEAD)
+
+diff_hash() {
+  python3 - "$FIXTURE" "$MERGE_BASE" "$HEAD" <<'PY'
+import hashlib, subprocess, sys
+repo, merge_base, head = sys.argv[1:4]
+result = subprocess.run(
+    ["git", "-C", repo, "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    check=True,
+)
+fields = result.stdout.split(b"\0")
+if fields and fields[-1] == b"":
+    fields.pop()
+records = []
+for index in range(0, len(fields), 2):
+    records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
+print(hashlib.sha256(b"".join(sorted(records))).hexdigest())
+PY
+}
+
+resolution_hash() {
+  python3 - "$FIXTURE" <<'PY'
+import hashlib, subprocess, sys
+repo = sys.argv[1]
+
+
+def git_bytes(*args):
+    result = subprocess.run(["git", "-C", repo, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise RuntimeError(args[0])
+    return result.stdout
+
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+try:
+    branch = git_bytes("symbolic-ref", "--quiet", "--short", "HEAD").strip()
+except RuntimeError:
+    branch = b""
+raw_config = git_bytes("config", "--null", "--list")
+branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+entries = []
+for record in raw_config.split(b"\0"):
+    if not record or b"\n" not in record:
+        continue
+    key, value = record.split(b"\n", 1)
+    lowered = key.lower()
+    relevant = (
+        lowered.startswith(b"remote.")
+        or lowered.startswith(b"url.")
+        or lowered == b"push.default"
+        or (
+            branch_prefix
+            and lowered.startswith(branch_prefix)
+            and lowered[len(branch_prefix):] in branch_keys
+        )
+    )
+    if relevant:
+        entries.append((key, value))
+digest = hashlib.sha256()
+feed_len_prefixed(digest, branch)
+for key, value in entries:
+    feed_len_prefixed(digest, key)
+    feed_len_prefixed(digest, value)
+print(digest.hexdigest())
+PY
+}
+
+stamp_json() {
+  local hash=$1
+  local resolution=$(resolution_hash)
+  python3 - "$BASE" "$HEAD" "$MERGE_BASE" "$hash" "$resolution" <<'PY'
+import json, sys
+print(json.dumps({
+    "version": 2,
+    "base": sys.argv[1],
+    "head": sys.argv[2],
+    "merge_base": sys.argv[3],
+    "diff_sha256": sys.argv[4],
+    "resolution_sha256": sys.argv[5],
+}, separators=(",", ":")))
+PY
+}
+
+write_stamp() {
+  stamp_json "$1" > "$FIXTURE/.git/code-review-stamp"
+}
+
+run_check() {
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-check.sh) >$TMP/pr-gate-check.out 2>$TMP/pr-gate-check.err
+}
+
+expect_check_fail() {
+  run_check
+  rc=$?
+  [ "$rc" -ne 0 ]
+  ok $? "$1"
+}
+
+expect_check_pass() {
+  run_check
+  rc=$?
+  [ "$rc" -eq 0 ]
+  ok $? "$1"
+}
+
+payload_for() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+harness, command, cwd = sys.argv[1:4]
+if harness == "cursor":
+    payload = {"hook_event_name": "beforeShellExecution", "command": command, "cwd": cwd, "workspace_roots": [cwd]}
+elif harness == "devin":
+    payload = {"hook_event_name": "PreToolUse", "tool_input": {"command": command, "workdir": cwd}, "cwd": cwd}
+else:
+    payload = {"hookEventName": "PreToolUse", "cwd": cwd, "toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+print(json.dumps(payload), end="")
+PY
+}
+
+classify_outcome() {
+  python3 -c 'import json, sys
+raw = sys.stdin.read()
+if not raw.strip():
+    print("allowed")
+    raise SystemExit
+try:
+    data = json.loads(raw)
+except Exception:
+    print("invalid")
+    raise SystemExit
+decision = str(data.get("decision", "")).lower()
+permission = str(data.get("permission", "")).lower()
+if decision in {"block", "deny"} or permission == "deny":
+    print("protected")
+    raise SystemExit
+if not data:
+    print("allowed")
+    raise SystemExit
+rewritten = ""
+specific = data.get("hookSpecificOutput") or {}
+rewritten += str((specific.get("updatedInput") or {}).get("command", ""))
+rewritten += str((data.get("overwrite") or {}).get("CommandLine", ""))
+if "pr-gate-check.sh" in rewritten:
+    print("protected")
+elif decision in {"allow", "approve", "auto_approve"} or permission == "allow":
+    print("allowed")
+else:
+    print("invalid")'
+}
+
+run_hook() {
+  local harness=$1 command=$2 cwd=$3
+  payload_for "$harness" "$command" "$cwd" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome
+}
+
+expect_hook_protected() {
+  outcome=$(run_hook "$1" "$2" "$3")
+  [ "$outcome" = protected ]
+  ok $? "$4"
+}
+
+expect_hook_allowed() {
+  outcome=$(run_hook "$1" "$2" "$3")
+  [ "$outcome" = allowed ]
+  ok $? "$4"
+}
+
+creation_bypass_matrix() {
+  cat <<'MATRIX'
+gh -R o/r pr create --fill
+gh pr -R victim/repo create --fill
+gh pr --repo=o/r create --fill
+gh pr -Rvictim/repo create --fill
+gh pr create -R victim/repo --fill
+gh pr create --repo victim/repo --fill
+gh pr create --head otherowner:branch --fill
+gh pr create -H otherbranch --fill
+gh pr create --fill --title -Bmain
+/usr/bin/gh pr create --fill
+command gh pr create --fill
+"gh" pr create --fill
+bash -c 'gh pr create --fill'
+bash -lc 'gh pr create --fill'
+bash --noprofile -c 'gh pr create --fill'
+sh -ec 'gh pr create --fill'
+fish -c 'gh pr create --fill'
+ksh -c 'gh pr create --fill'
+`gh pr create --fill`
+env -S 'gh pr create --fill'
+eval 'gh pr create --fill'
+env -u GH_TOKEN gh pr create --fill
+gh pr create; echo done
+gh pr create --fill; echo done
+gh pr create&&echo done
+gh pr create --fill && echo done
+gh pr create --fill --title "$(echo x)"
+gh pr create --fill --title $(gh pr create --fill)
+echo "$(gh pr create --fill)"
+gh pr create>/tmp/pr-out
+gh api -X POST repos/o/r/pulls -f title=x
+gh api -X=POST repos/o/r/pulls -f title=x
+gh api -XPOST repos/o/r/pulls -f title=x
+gh -X POST api repos/o/r/pulls -f title=x
+gh --hostname example.com api repos/o/r/pulls -f title=x
+gh -R o/r api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls?x=1 -f title=x
+gh api repos/o/r/pulls#x -f title=x
+gh api 'repos/o/r/pulls#x' -f title=x
+gh api --preview baptiste repos/o/r/pulls -f title=x
+gh api -p baptiste repos/o/r/pulls -f title=x
+gh pr new --fill
+gh ${P:-pr} create --fill
+gh pr ${A:-create} --fill
+gh pr create --re${P:-}po=victim/repo --fill
+$GH pr create --fill
+$(echo gh) pr create --fill
+sudo $GH pr create --fill
+command $GH pr create --fill
+( $GH pr create --fill )
+if true; then $GH pr create --fill; fi
+FOO=bar $GH pr create --fill
+g$H pr create --fill
+printf 'pr create\n' | xargs gh
+gh api $ENDPOINT -f title=x
+gh api -X $METHOD repos/o/r/pulls -f title=x
+gh api graphql -F query=@/dev/stdin
+gh api graphql -F query=@/dev/fd/0
+gh api graphql -F query=@/proc/thread-self/fd/0
+gh api graphql --input /dev/stdin
+gh api graphql -F query=@$MUTATION
+gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql --input mutation.json
+gh api graphql -F=query=@mutation.json
+gh api graphql --input mutation-escaped.json
+gh api graphql --input=-
+MATRIX
+}
+
+rm -f "$FIXTURE/.git/code-review-stamp"
+mkdir -p "$TMP/gh-alias-benign" "$TMP/gh-alias-bad" "$TMP/gh-alias-chain" "$TMP/gh-alias-shell"
+printf 'version: 1\naliases:\n  co: pr checkout\n' > "$TMP/gh-alias-benign/config.yml"
+printf 'version: 1\naliases:\n  pc: pr create\n' > "$TMP/gh-alias-bad/config.yml"
+printf 'version: 1\naliases:\n  px: pc\n  pc: pr create\n' > "$TMP/gh-alias-chain/config.yml"
+printf 'version: 1\naliases:\n  shx: "!echo hi"\n' > "$TMP/gh-alias-shell/config.yml"
+expect_check_fail "missing stamp is rejected"
+
+git -C "$FIXTURE" rev-parse HEAD > "$FIXTURE/.git/code-review-stamp"
+expect_check_fail "legacy HEAD-only stamp is rejected"
+
+write_stamp 0000000000000000000000000000000000000000000000000000000000000000
+expect_check_fail "wrong diff hash is rejected"
+
+if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
+  stamp_output=$(cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main 2>$TMP/pr-gate-stamp.err)
+  rc=$?
+  [ "$rc" -eq 0 ]
+  ok $? "stamp helper writes a stamp"
+  if [ "$rc" -eq 0 ]; then
+    expected_hash=$(diff_hash)
+    expected_resolution=$(resolution_hash)
+    python3 - "$FIXTURE/.git/code-review-stamp" "$BASE" "$HEAD" "$MERGE_BASE" "$expected_hash" "$expected_resolution" <<'PY' >/dev/null
+import json, sys
+path, base, head, merge_base, expected_hash, expected_resolution = sys.argv[1:7]
+data = json.load(open(path))
+assert data["version"] == 2
+assert data["base"] == base
+assert data["head"] == head
+assert data["merge_base"] == merge_base
+assert data["diff_sha256"] == expected_hash
+assert data["resolution_sha256"] == expected_resolution
+PY
+    ok $? "stamp binds head, base, merge base, diff hash, and resolution inputs"
+    printf '%s\n' "$stamp_output" | grep -q "^bstack-review-receipt: v2 head=$HEAD base=$BASE merge_base=$MERGE_BASE diff_sha256=$expected_hash$"
+    ok $? "stamp helper prints a review receipt"
+    expect_check_pass "valid stamp is accepted"
+    git -C "$FIXTURE" config diff.noprefix true
+    git -C "$FIXTURE" config diff.algorithm histogram
+    expect_check_pass "valid stamp survives local diff configuration"
+    git -C "$FIXTURE" config --unset diff.noprefix
+    git -C "$FIXTURE" config --unset diff.algorithm
+    git -C "$FIXTURE" config remote.origin.url https://github.com/victim/other.git
+    expect_check_fail "remote configuration mutation after stamping is rejected"
+    git -C "$FIXTURE" config --unset remote.origin.url
+    expect_check_pass "restored resolution configuration is accepted"
+  fi
+else
+  fail "stamp helper exists"
+fi
+
+write_stamp "$(diff_hash)"
+printf 'three\n' >> "$FIXTURE/file.txt"
+git -C "$FIXTURE" add file.txt
+git -C "$FIXTURE" commit -qm later
+expect_check_fail "a commit after stamping is rejected"
+git -C "$FIXTURE" reset -q --hard HEAD~1
+
+printf 'not json' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+[ "$(cat $TMP/pr-gate-outcome)" = protected ]
+ok $? "malformed hook input is denied"
+
+for harness in cursor devin antigravity; do
+  python3 - "$harness" <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+import json, sys
+harness = sys.argv[1]
+if harness == "cursor":
+    payload = {"hook_event_name": "beforeShellExecution", "cwd": "/tmp", "workspace_roots": ["/tmp"]}
+elif harness == "devin":
+    payload = {"hook_event_name": "PreToolUse", "tool_input": {"workdir": "/tmp"}, "cwd": "/tmp"}
+else:
+    payload = {"hookEventName": "PreToolUse", "cwd": "/tmp", "toolCall": {"name": "run_command", "args": {}}}
+print(json.dumps(payload), end="")
+PY
+  [ "$(cat $TMP/pr-gate-outcome)" = protected ]
+  ok $? "$harness payload without a command is denied"
+done
+
+python3 - <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+import json
+print(json.dumps({"hook_event_name": "PreToolUse", "cwd": "/tmp"}), end="")
+PY
+[ "$(cat $TMP/pr-gate-outcome)" = protected ]
+ok $? "malformed devin-shaped payload is denied"
+
+mkdir -p "$TMP/no-python-bin"
+for tool in cat git; do
+  tool_path=$(command -v "$tool")
+  ln -s "$tool_path" "$TMP/no-python-bin/$tool"
+done
+for harness in cursor devin antigravity; do
+  payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
+  PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+  [ "$(cat $TMP/pr-gate-outcome)" = protected ]
+  ok $? "missing python3 is denied with $harness vocabulary"
+done
+
+rm -f "$FIXTURE/.git/code-review-stamp"
+quoted_heredoc_command=$(cat <<'OUTER'
+cat > /tmp/x <<'EOF'
+run gh pr create --fill
+EOF
+OUTER
+)
+unquoted_heredoc_command=$(cat <<'OUTER'
+cat > /tmp/x <<EOF
+run gh pr create --fill
+EOF
+OUTER
+)
+unquoted_heredoc_substitution=$(cat <<'OUTER'
+cat > /tmp/x <<EOF
+$(gh pr create --fill)
+EOF
+OUTER
+)
+fake_heredoc_marker=$(cat <<'OUTER'
+echo '<<EOF'
+gh pr create --fill
+EOF
+OUTER
+)
+for harness in cursor devin antigravity; do
+  while IFS= read -r command; do
+    expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
+  done < <({ printf '%s\n' 'gh pr create --fill'; creation_bypass_matrix; })
+  expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
+  expect_hook_allowed "$harness" '$GIT status' "$FIXTURE" "$harness allows unrelated dynamic executables"
+  expect_hook_allowed "$harness" '$DB new migration' "$FIXTURE" "$harness allows unrelated dynamic create-like commands"
+  expect_hook_allowed "$harness" "echo 123 | xargs gh pr checkout" "$FIXTURE" "$harness allows xargs with a complete benign gh command"
+  expect_hook_allowed "$harness" "$quoted_heredoc_command" "$FIXTURE" "$harness allows gh text in a quoted heredoc"
+  expect_hook_allowed "$harness" "$unquoted_heredoc_command" "$FIXTURE" "$harness allows gh text in an unquoted heredoc"
+  expect_hook_protected "$harness" "$unquoted_heredoc_substitution" "$FIXTURE" "$harness denies command substitution in an unquoted heredoc"
+  expect_hook_protected "$harness" "$fake_heredoc_marker" "$FIXTURE" "$harness does not treat quoted text as a heredoc marker"
+  expect_hook_allowed "$harness" "gh custom-extension --fill" "$FIXTURE" "$harness allows unknown non-literal gh invocations"
+  expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
+  expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"
+  expect_hook_allowed "$harness" "gh api graphql --input query.json" "$FIXTURE" "$harness allows read-only GraphQL input files"
+  expect_hook_allowed "$harness" "gh repo view" "$FIXTURE" "$harness allows known non-PR gh commands"
+  payload_for "$harness" "gh co 123" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-benign" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = allowed ]
+  ok $? "$harness allows a configured benign gh alias"
+  payload_for "$harness" "gh pc --fill" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-bad" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a configured create alias"
+  payload_for "$harness" "gh px --fill" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-chain" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a chained create alias"
+  payload_for "$harness" "gh shx" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-shell" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a configured shell alias"
+done
+
+payload_for cursor "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/cursor-allow.json"
+python3 - "$TMP/cursor-allow.json" <<'PY' >/dev/null
+import json, sys
+assert json.load(open(sys.argv[1])) == {}
+PY
+ok $? "cursor non-PR commands receive a no-opinion response"
+
+payload_for devin "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/devin-allow.out"
+[ ! -s "$TMP/devin-allow.out" ]
+ok $? "devin non-PR commands receive no approval decision"
+
+payload_for antigravity "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/antigravity-allow.json"
+python3 - "$TMP/antigravity-allow.json" <<'PY' >/dev/null
+import json, sys
+assert json.load(open(sys.argv[1])) == {"decision": "allow"}
+PY
+ok $? "antigravity non-PR commands delegate to default policy"
+
+if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  for harness in cursor devin antigravity; do
+    expect_hook_protected "$harness" "gh pr create --fill" "$FIXTURE" "$harness denies a create without an explicit base"
+    expect_hook_allowed "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness accepts the stamped explicit base"
+    expect_hook_protected "$harness" "gh pr create --fill --base side" "$FIXTURE" "$harness denies a mismatched explicit base"
+    expect_hook_protected "$harness" "gh pr create --fill -Bside" "$FIXTURE" "$harness denies a concatenated mismatched base flag"
+    payload_for "$harness" "gh pr create --fill --base main" "$FIXTURE" > "$TMP/env-payload.json"
+    outcome=$(GH_REPO=victim/repo bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_REPO retargeting"
+    outcome=$(GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_HOST retargeting"
+    outcome=$(GIT_DIR="$TMP/victim.git" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GIT_DIR retargeting"
+    outcome=$(GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_CONFIG_DIR retargeting"
+    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill --base main" "$FIXTURE" > "$TMP/sanitized-payload.json"
+    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example GIT_DIR="$TMP/victim.git" GIT_WORK_TREE="$TMP/victim" GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = allowed ]
+    ok $? "$harness allows an explicitly sanitized create"
+    while IFS= read -r command; do
+      expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
+    done < <(creation_bypass_matrix)
+  done
+fi
+
+if [ -f "$ROOT/scripts/check-review-receipt.py" ]; then
+  if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
+    receipt=$(cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main 2>/dev/null)
+    printf '%s\n' "$receipt" > "$TMP/pr-body"
+    python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base main --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
+    ok $? "review receipt checker accepts a matching receipt"
+    python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base side --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
+    [ $? -ne 0 ]
+    ok $? "review receipt checker rejects a receipt stamped for another base"
+    printf 'no receipt\n' > "$TMP/pr-body"
+    python3 "$ROOT/scripts/check-review-receipt.py" --repo "$FIXTURE" --base main --head HEAD --body-file "$TMP/pr-body" >/dev/null 2>&1
+    [ $? -ne 0 ]
+    ok $? "review receipt checker rejects a missing receipt"
+  fi
+else
+  fail "review receipt checker exists"
+fi
+
+python3 - "$ROOT" <<'PY' >/dev/null
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+devin = json.loads((root / ".devin/hooks.v1.json").read_text())
+assert "hooks" not in devin
+assert "PreToolUse" in devin
+devin_command = devin["PreToolUse"][0]["hooks"][0]["command"]
+assert "DEVIN_PROJECT_DIR" in devin_command
+assert '\"decision\":\"block\"' in devin_command
+cursor = json.loads((root / ".cursor/hooks.json").read_text())
+hook = cursor["hooks"]["beforeShellExecution"][0]
+assert hook.get("failClosed") is True
+agents = json.loads((root / ".agents/hooks.json").read_text())
+command = agents["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"]
+assert ".agents/hooks/pr-gate.sh" in command
+assert "./hooks/pr-gate.sh" in command
+assert '\"decision\":\"deny\"' in command
+PY
+ok $? "harness wiring is loadable and fail-closed"
+
+if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
+  agents_command=$(python3 - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+data = json.loads((root / ".agents/hooks.json").read_text())
+print(data["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"])
+PY
+)
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  payload_for antigravity "gh pr create --fill --base main" "$FIXTURE" > "$TMP/antigravity-payload.json"
+  for hook_cwd in "$FIXTURE" "$FIXTURE/.agents"; do
+    outcome=$( (cd "$hook_cwd" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
+    [ "$outcome" = allowed ]
+    ok $? "antigravity wiring resolves from $(basename "$hook_cwd")"
+  done
+  devin_command=$(python3 - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+data = json.loads((root / ".devin/hooks.v1.json").read_text())
+print(data["PreToolUse"][0]["hooks"][0]["command"])
+PY
+)
+  payload_for devin "gh pr create --fill --base main" "$FIXTURE" > "$TMP/devin-payload.json"
+  mv "$FIXTURE/.agents/hooks/pr-gate.sh" "$FIXTURE/.agents/hooks/pr-gate.sh.off"
+  outcome=$( (cd "$FIXTURE" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
+  devin_outcome=$(DEVIN_PROJECT_DIR="$FIXTURE" sh -c "$devin_command" < "$TMP/devin-payload.json" 2>/dev/null | classify_outcome)
+  mv "$FIXTURE/.agents/hooks/pr-gate.sh.off" "$FIXTURE/.agents/hooks/pr-gate.sh"
+  [ "$outcome" = protected ]
+  ok $? "antigravity wiring denies when hook script is missing"
+  [ "$devin_outcome" = protected ]
+  ok $? "devin wiring denies when hook script is missing"
+fi
+
+python3 - "$ROOT" <<'PY' >/dev/null
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+text = (root / ".github/workflows/ci.yml").read_text()
+assert "HEAD_REF: ${{ github.head_ref }}" in text
+assert "branch='${{ github.head_ref }}'" not in text
+assert "scripts/test-pr-gate.sh" in text
+assert "edited" in text
+receipt = (root / ".github/workflows/review-receipt.yml").read_text()
+assert "pull_request_target:" in receipt
+assert "edited" in receipt
+assert "ref: ${{ github.event.pull_request.base.sha }}" in receipt
+assert "check-review-receipt.py" in receipt
+PY
+ok $? "CI avoids branch interpolation and runs gate checks"
+
+printf 'pr-gate test failures: %s\n' "$failures"
+[ "$failures" -eq 0 ]

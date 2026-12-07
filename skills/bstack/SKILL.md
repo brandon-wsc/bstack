@@ -46,7 +46,7 @@ Always read the target repo's root `AGENTS.md` (and any nested `AGENTS.md` along
 - **Conventional Branch** prefixes only: `feat/` (or `feature/`), `fix/` (or `bugfix/`), `hotfix/`, `release/`, `chore/`. Never use `docs/`, `ci/`, `test/`, `refactor/`, or `perf/` branch prefixes — those all branch under `chore/`.
 
 ### PR, review, and merge
-- Route PR creation through `/bstack-open-pr`, which runs `/bstack-code-review` (Matt Pocock two-axis Standards/Spec review + strict `HEAD` stamp) before `gh pr create`.
+- Route PR creation through `/bstack-open-pr`, which runs `/bstack-code-review` (Matt Pocock two-axis Standards/Spec review + diff-bound stamp) before `gh pr create`.
 - Follow `poteto-mode`'s squash-merge workflow and briefing PR body (`## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`, dropping empty sections), plus:
   - **PR title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
   - **Footer**: `ADR: <link or N/A>` and `Breaking: <yes/no>`.

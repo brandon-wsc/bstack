@@ -31,10 +31,18 @@ Then enable **bstack** in Antigravity Customizations.
 | Skill | Purpose |
 |-------|---------|
 | `/bstack` | Core engineering mode overlaying `/poteto-mode` (precedence: `repo AGENTS.md > bstack > pstack`). |
-| `/bstack-code-review` | Matt Pocock two-axis parallel review (**Standards + Fowler smells** vs **Spec**) with strict `HEAD` stamping and semantic high-risk `/interrogate` trigger. |
+| `/bstack-code-review` | Matt Pocock two-axis parallel review (**Standards + Fowler smells** vs **Spec**) with diff-bound review stamping and semantic high-risk `/interrogate` trigger. |
 | `/bstack-open-pr` | Branch check → `/bstack-code-review` stamp → `gh pr create` with ASCII-only Conventional Commit title, `poteto-mode` briefing body, and `ADR:`/`Breaking:` footer. Posts URL and stops; never auto-merges. |
 | `/bstack-init-repo` | Bootstraps a brand-new repository from scratch (`git init -b main`, Core structural gates, initial commit, `gh repo create`, and GitHub squash-only settings). |
 | `/fine-tune-bstack` | Audits an existing repo and opens an additive `chore/fine-tune-bstack` PR with repo-local structural gates (`AGENTS.md`, `pr-gate` hook, CI gates, and `pstack`'s `/create-verification-skill`). Never mutates global `bstack`. |
+
+## Harness coverage
+
+`pr-gate` wiring currently covers Antigravity, Devin, and Cursor. Claude Code can invoke the skills through the Agent Skills installer, but `bstack` does not currently install a Claude-specific shell hook. The hook is an orchestration guardrail, not a sandbox: shell indirection or a non-gh API client can bypass local command interception. It denies configured aliases only when their exact expansion creates a pull request or runs arbitrary shell; unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior. The separate trusted `review-receipt` workflow is the remote consistency check for PRs opened outside or around a wired shell hook; require its `Review receipt matches diff` check in branch protection when it should block merge. Also require branches to be up to date before merging, or use a merge queue with equivalent revalidation, because a base branch can otherwise move after the receipt check passes. The receipt is a deterministic consistency proof, not cryptographic evidence that a review happened: anyone with local shell access can run the stamper. Its security value is that an unstamped diff, a post-review-altered diff, or a mismatching PR base cannot reuse a valid receipt, not that a malicious operator cannot choose to stamp unreviewed work. Within a wired worktree, post-review repository/base resolution changes also invalidate the local stamp.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Quick Start in a New Repo
 

@@ -17,8 +17,12 @@ A repository-local verification skill that drives the real application surface t
 _Avoid_: unit suite, test helper
 
 **Stamp**:
-A commit-bound receipt written to a worktree's git directory proving a required pre-PR pass ran against the branch state before a PR may be opened.
+A diff-bound receipt written to a worktree's git directory recording the reviewed HEAD, base, merge-base, diff hash, and repository/base resolution inputs required before a PR may be opened.
 _Avoid_: approval, marker, lock
+
+**Review Receipt**:
+The deterministic `bstack-review-receipt` line copied into a PR body and checked remotely against the PR's exact head, base, merge-base, and diff hash. It proves consistency between the receipt and diff, not cryptographically that a human-quality review happened.
+_Avoid_: signature, attestation, merge approval
 
 **Two-Axis Review**:
 A diff review split into two independent, unmerged passes — Standards (repository rules and smell baseline) and Spec (requirements and scope) — so neither axis masks findings in the other.

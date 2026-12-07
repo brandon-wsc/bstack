@@ -35,19 +35,20 @@ Ask only what the user has not already stated (never guess visibility for a new 
 2. Write stack hygiene files:
    - Appropriate `.gitignore` for the selected stack.
    - If using `pnpm`, create `.npmrc` with `minimum-release-age=10080` (7-day release cooldown).
-3. Load [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md) and write the Core structural gates:
+3. Load [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md), copy [`../fine-tune-bstack/references/test-pr-gate.sh`](../fine-tune-bstack/references/test-pr-gate.sh) and [`../fine-tune-bstack/references/check-review-receipt.py`](../fine-tune-bstack/references/check-review-receipt.py) byte-for-byte into `scripts/`, and write the Core structural gates:
    - `AGENTS.md` (SSOT map + Hard Boundaries + quick commands)
    - `CONTEXT.md` (empty glossary header ready for domain modeling)
    - `docs/adr/.gitkeep` (only write an initial ADR after the user explicitly approves it)
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
-   - `.github/workflows/ci.yml` (`conventions` + `gitleaks`, plus any selected optional stack jobs)
-   - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
+   - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, and `gitleaks`, plus any selected optional stack jobs) and `.github/workflows/review-receipt.yml` (trusted `pull_request_target` receipt check)
+   - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
 
 ## 3. Verify locally and make the initial commit
 
 1. Run syntax and fail-closed checks on the hook scripts:
    ```bash
-   bash -n <path>/.agents/hooks/pr-gate.sh <path>/.agents/hooks/pr-gate-check.sh
+   bash -n <path>/.agents/hooks/pr-gate.sh <path>/.agents/hooks/pr-gate-check.sh <path>/.agents/hooks/pr-gate-stamp.sh
+   (cd <path> && scripts/test-pr-gate.sh)
    ```
 2. Stage and create the initial commit on `main`:
    ```bash
@@ -77,7 +78,7 @@ Skip this step if the user chose local-only.
      -f squash_merge_commit_title=PR_TITLE \
      -f squash_merge_commit_message=PR_BODY
    ```
-   Confirm the returned fields match. Note to the user that `main` branch protection / required status checks can be turned on once the first PR runs CI.
+   Confirm the returned fields match. Note to the user that `main` branch protection can be turned on once the first PR runs CI, and that `Review receipt matches diff` must be a required check when the receipt is meant to block merge. The same protection must require branches to be up to date before merging, or use a merge queue with equivalent revalidation, because the receipt check does not rerun merely when the base branch moves.
 
 ## 5. Hand back
 
