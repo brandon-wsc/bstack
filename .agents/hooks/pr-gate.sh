@@ -549,6 +549,10 @@ while cursor < len(creation_options):
         requested_base = option[2:]
     cursor += 1
 
+if not requested_base:
+    deny("Blocked: `gh pr create` must pass `--base` explicitly so the pull-request base is bound to the reviewed diff.")
+    raise SystemExit
+
 try:
     top = subprocess.run(
         ["git", "-C", cwd, "rev-parse", "--show-toplevel"],

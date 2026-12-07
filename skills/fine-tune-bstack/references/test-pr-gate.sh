@@ -222,6 +222,76 @@ expect_hook_allowed() {
   ok $? "$4"
 }
 
+creation_bypass_matrix() {
+  cat <<'MATRIX'
+gh -R o/r pr create --fill
+gh pr -R victim/repo create --fill
+gh pr --repo=o/r create --fill
+gh pr -Rvictim/repo create --fill
+gh pr create -R victim/repo --fill
+gh pr create --repo victim/repo --fill
+gh pr create --head otherowner:branch --fill
+gh pr create -H otherbranch --fill
+/usr/bin/gh pr create --fill
+command gh pr create --fill
+"gh" pr create --fill
+bash -c 'gh pr create --fill'
+bash -lc 'gh pr create --fill'
+bash --noprofile -c 'gh pr create --fill'
+sh -ec 'gh pr create --fill'
+fish -c 'gh pr create --fill'
+ksh -c 'gh pr create --fill'
+`gh pr create --fill`
+env -S 'gh pr create --fill'
+eval 'gh pr create --fill'
+env -u GH_TOKEN gh pr create --fill
+gh pr create; echo done
+gh pr create --fill; echo done
+gh pr create&&echo done
+gh pr create --fill && echo done
+gh pr create --fill --title "$(echo x)"
+gh pr create --fill --title $(gh pr create --fill)
+echo "$(gh pr create --fill)"
+gh pr create>/tmp/pr-out
+gh api -X POST repos/o/r/pulls -f title=x
+gh api -X=POST repos/o/r/pulls -f title=x
+gh api -XPOST repos/o/r/pulls -f title=x
+gh -X POST api repos/o/r/pulls -f title=x
+gh --hostname example.com api repos/o/r/pulls -f title=x
+gh -R o/r api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls -f title=x
+gh api repos/o/r/pulls?x=1 -f title=x
+gh api repos/o/r/pulls#x -f title=x
+gh api 'repos/o/r/pulls#x' -f title=x
+gh api --preview baptiste repos/o/r/pulls -f title=x
+gh api -p baptiste repos/o/r/pulls -f title=x
+gh pr new --fill
+gh ${P:-pr} create --fill
+gh pr ${A:-create} --fill
+gh pr create --re${P:-}po=victim/repo --fill
+$GH pr create --fill
+( $GH pr create --fill )
+if true; then $GH pr create --fill; fi
+FOO=bar $GH pr create --fill
+g$H pr create --fill
+printf 'pr create\n' | xargs gh
+gh api $ENDPOINT -f title=x
+gh api -X $METHOD repos/o/r/pulls -f title=x
+gh api graphql -F query=@/dev/stdin
+gh api graphql -F query=@/dev/fd/0
+gh api graphql -F query=@/proc/thread-self/fd/0
+gh api graphql --input /dev/stdin
+gh api graphql -F query=@$MUTATION
+gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
+gh api graphql --input mutation.json
+gh api graphql -F=query=@mutation.json
+gh api graphql --input mutation-escaped.json
+gh api graphql --input=-
+MATRIX
+}
+
 rm -f "$FIXTURE/.git/code-review-stamp"
 mkdir -p "$TMP/gh-alias-benign" "$TMP/gh-alias-bad" "$TMP/gh-alias-chain" "$TMP/gh-alias-shell"
 printf 'version: 1\naliases:\n  co: pr checkout\n' > "$TMP/gh-alias-benign/config.yml"
@@ -323,74 +393,7 @@ rm -f "$FIXTURE/.git/code-review-stamp"
 for harness in cursor devin antigravity; do
   while IFS= read -r command; do
     expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
-  done <<'MATRIX'
-gh pr create --fill
-gh -R o/r pr create --fill
-gh pr -R victim/repo create --fill
-gh pr --repo=o/r create --fill
-gh pr -Rvictim/repo create --fill
-gh pr create -R victim/repo --fill
-gh pr create --repo victim/repo --fill
-gh pr create --head otherowner:branch --fill
-gh pr create -H otherbranch --fill
-/usr/bin/gh pr create --fill
-command gh pr create --fill
-"gh" pr create --fill
-bash -c 'gh pr create --fill'
-bash -lc 'gh pr create --fill'
-bash --noprofile -c 'gh pr create --fill'
-sh -ec 'gh pr create --fill'
-fish -c 'gh pr create --fill'
-ksh -c 'gh pr create --fill'
-`gh pr create --fill`
-env -S 'gh pr create --fill'
-eval 'gh pr create --fill'
-env -u GH_TOKEN gh pr create --fill
-gh pr create; echo done
-gh pr create --fill; echo done
-gh pr create&&echo done
-gh pr create --fill && echo done
-gh pr create --fill --title "$(echo x)"
-gh pr create --fill --title $(gh pr create --fill)
-echo "$(gh pr create --fill)"
-gh pr create>/tmp/pr-out
-gh api -X POST repos/o/r/pulls -f title=x
-gh api -X=POST repos/o/r/pulls -f title=x
-gh api -XPOST repos/o/r/pulls -f title=x
-gh -X POST api repos/o/r/pulls -f title=x
-gh --hostname example.com api repos/o/r/pulls -f title=x
-gh -R o/r api repos/o/r/pulls -f title=x
-gh api repos/o/r/pulls -f title=x
-gh api repos/o/r/pulls?x=1 -f title=x
-gh api repos/o/r/pulls#x -f title=x
-gh api 'repos/o/r/pulls#x' -f title=x
-gh api --preview baptiste repos/o/r/pulls -f title=x
-gh api -p baptiste repos/o/r/pulls -f title=x
-gh pr new --fill
-gh ${P:-pr} create --fill
-gh pr ${A:-create} --fill
-gh pr create --re${P:-}po=victim/repo --fill
-$GH pr create --fill
-( $GH pr create --fill )
-if true; then $GH pr create --fill; fi
-FOO=bar $GH pr create --fill
-g$H pr create --fill
-printf 'pr create\n' | xargs gh
-gh api $ENDPOINT -f title=x
-gh api -X $METHOD repos/o/r/pulls -f title=x
-gh api graphql -F query=@/dev/stdin
-gh api graphql -F query=@/dev/fd/0
-gh api graphql -F query=@/proc/thread-self/fd/0
-gh api graphql --input /dev/stdin
-gh api graphql -F query=@$MUTATION
-gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api graphql --input mutation.json
-gh api graphql -F=query=@mutation.json
-gh api graphql --input mutation-escaped.json
-gh api graphql --input=-
-MATRIX
+  done < <({ printf '%s\n' 'gh pr create --fill'; creation_bypass_matrix; })
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
   expect_hook_allowed "$harness" '$GIT status' "$FIXTURE" "$harness allows unrelated dynamic executables"
   expect_hook_allowed "$harness" "gh custom-extension --fill" "$FIXTURE" "$harness allows unknown non-literal gh invocations"
@@ -437,11 +440,11 @@ ok $? "antigravity non-PR commands delegate to default policy"
 if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
   for harness in cursor devin antigravity; do
-    expect_hook_allowed "$harness" "gh pr create --fill" "$FIXTURE" "$harness accepts a valid stamp in payload cwd"
+    expect_hook_protected "$harness" "gh pr create --fill" "$FIXTURE" "$harness denies a create without an explicit base"
     expect_hook_allowed "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness accepts the stamped explicit base"
     expect_hook_protected "$harness" "gh pr create --fill --base side" "$FIXTURE" "$harness denies a mismatched explicit base"
     expect_hook_protected "$harness" "gh pr create --fill -Bside" "$FIXTURE" "$harness denies a concatenated mismatched base flag"
-    payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/env-payload.json"
+    payload_for "$harness" "gh pr create --fill --base main" "$FIXTURE" > "$TMP/env-payload.json"
     outcome=$(GH_REPO=victim/repo bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = protected ]
     ok $? "$harness denies ambient GH_REPO retargeting"
@@ -454,79 +457,13 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
     outcome=$(GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = protected ]
     ok $? "$harness denies ambient GH_CONFIG_DIR retargeting"
-    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill" "$FIXTURE" > "$TMP/sanitized-payload.json"
+    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill --base main" "$FIXTURE" > "$TMP/sanitized-payload.json"
     outcome=$(GH_REPO=victim/repo GH_HOST=evil.example GIT_DIR="$TMP/victim.git" GIT_WORK_TREE="$TMP/victim" GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = allowed ]
     ok $? "$harness allows an explicitly sanitized create"
     while IFS= read -r command; do
       expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
-    done <<'STRICT_MATRIX'
-gh -R o/r pr create --fill
-gh pr -R victim/repo create --fill
-gh pr --repo=o/r create --fill
-gh pr -Rvictim/repo create --fill
-gh pr create -R victim/repo --fill
-gh pr create --repo victim/repo --fill
-gh pr create --head otherowner:branch --fill
-gh pr create -H otherbranch --fill
-/usr/bin/gh pr create --fill
-command gh pr create --fill
-"gh" pr create --fill
-bash -c 'gh pr create --fill'
-bash -lc 'gh pr create --fill'
-bash --noprofile -c 'gh pr create --fill'
-sh -ec 'gh pr create --fill'
-fish -c 'gh pr create --fill'
-ksh -c 'gh pr create --fill'
-`gh pr create --fill`
-env -S 'gh pr create --fill'
-eval 'gh pr create --fill'
-env -u GH_TOKEN gh pr create --fill
-gh pr create; echo done
-gh pr create --fill; echo done
-gh pr create&&echo done
-gh pr create --fill && echo done
-gh pr create --fill --title "$(echo x)"
-gh pr create --fill --title $(gh pr create --fill)
-echo "$(gh pr create --fill)"
-gh pr create>/tmp/pr-out
-gh api -X POST repos/o/r/pulls -f title=x
-gh api -X=POST repos/o/r/pulls -f title=x
-gh api -XPOST repos/o/r/pulls -f title=x
-gh -X POST api repos/o/r/pulls -f title=x
-gh --hostname example.com api repos/o/r/pulls -f title=x
-gh -R o/r api repos/o/r/pulls -f title=x
-gh api repos/o/r/pulls -f title=x
-gh api repos/o/r/pulls?x=1 -f title=x
-gh api repos/o/r/pulls#x -f title=x
-gh api 'repos/o/r/pulls#x' -f title=x
-gh api --preview baptiste repos/o/r/pulls -f title=x
-gh api -p baptiste repos/o/r/pulls -f title=x
-gh pr new --fill
-gh ${P:-pr} create --fill
-gh pr ${A:-create} --fill
-gh pr create --re${P:-}po=victim/repo --fill
-$GH pr create --fill
-( $GH pr create --fill )
-if true; then $GH pr create --fill; fi
-FOO=bar $GH pr create --fill
-g$H pr create --fill
-printf 'pr create\n' | xargs gh
-gh api $ENDPOINT -f title=x
-gh api -X $METHOD repos/o/r/pulls -f title=x
-gh api graphql -F query=@/dev/stdin
-gh api graphql -F query=@/dev/fd/0
-gh api graphql -F query=@/proc/thread-self/fd/0
-gh api graphql --input /dev/stdin
-gh api graphql -F query=@$MUTATION
-gh api /graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api https://api.github.com/graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'
-gh api graphql --input mutation.json
-gh api graphql -F=query=@mutation.json
-gh api graphql --input mutation-escaped.json
-gh api graphql --input=-
-STRICT_MATRIX
+    done < <(creation_bypass_matrix)
   done
 fi
 
@@ -577,7 +514,7 @@ print(data["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"])
 PY
 )
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
-  payload_for antigravity "gh pr create --fill" "$FIXTURE" > "$TMP/antigravity-payload.json"
+  payload_for antigravity "gh pr create --fill --base main" "$FIXTURE" > "$TMP/antigravity-payload.json"
   for hook_cwd in "$FIXTURE" "$FIXTURE/.agents"; do
     outcome=$( (cd "$hook_cwd" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
     [ "$outcome" = allowed ]
@@ -590,7 +527,7 @@ data = json.loads((root / ".devin/hooks.v1.json").read_text())
 print(data["PreToolUse"][0]["hooks"][0]["command"])
 PY
 )
-  payload_for devin "gh pr create --fill" "$FIXTURE" > "$TMP/devin-payload.json"
+  payload_for devin "gh pr create --fill --base main" "$FIXTURE" > "$TMP/devin-payload.json"
   mv "$FIXTURE/.agents/hooks/pr-gate.sh" "$FIXTURE/.agents/hooks/pr-gate.sh.off"
   outcome=$( (cd "$FIXTURE" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
   devin_outcome=$(DEVIN_PROJECT_DIR="$FIXTURE" sh -c "$devin_command" < "$TMP/devin-payload.json" 2>/dev/null | classify_outcome)

@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers that visibly lead to `pr create`, shell/API creation forms, configured aliases whose exact expansion creates a pull request or runs arbitrary shell, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior because the hook is an orchestration guardrail, not a sandbox. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command with an explicit `--base`, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form with an explicit `--base`, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers that visibly lead to `pr create`, shell/API creation forms, configured aliases whose exact expansion creates a pull request or runs arbitrary shell, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior because the hook is an orchestration guardrail, not a sandbox. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -559,6 +559,10 @@ while cursor < len(creation_options):
     elif option.startswith("-B") and len(option) > 2:
         requested_base = option[2:]
     cursor += 1
+
+if not requested_base:
+    deny("Blocked: `gh pr create` must pass `--base` explicitly so the pull-request base is bound to the reviewed diff.")
+    raise SystemExit
 
 try:
     top = subprocess.run(
