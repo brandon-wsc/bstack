@@ -78,7 +78,7 @@ Skip this step if the user chose local-only.
      -f squash_merge_commit_title=PR_TITLE \
      -f squash_merge_commit_message=PR_BODY
    ```
-   Confirm the returned fields match. Note to the user that `main` branch protection can be turned on once the first PR runs CI, and that `Review receipt matches diff` must be a required check when the receipt is meant to block merge.
+   Confirm the returned fields match. Note to the user that `main` branch protection can be turned on once the first PR runs CI, and that `Review receipt matches diff` must be a required check when the receipt is meant to block merge. The same protection must require branches to be up to date before merging, or use a merge queue with equivalent revalidation, because the receipt check does not rerun merely when the base branch moves.
 
 ## 5. Hand back
 

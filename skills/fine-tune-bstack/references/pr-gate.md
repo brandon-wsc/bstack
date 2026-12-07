@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers, shell/API creation forms, unknown first-class `gh` subcommands (including aliases and extensions), and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers that visibly lead to `pr create`, shell/API creation forms, configured aliases whose exact expansion creates a pull request or runs arbitrary shell, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior because the hook is an orchestration guardrail, not a sandbox. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -348,20 +348,43 @@ def creates_pr_api(tokens, index):
     return has_payload
 
 
-known_gh_commands = {
-    "agent-task", "alias", "api", "attestation", "auth", "browse", "cache",
-    "codespace", "completion", "config", "copilot", "cs", "discussion", "event",
-    "extension", "gist", "gpg-key", "help", "issue", "label", "licenses", "org",
-    "preview", "pr", "project", "release", "repo", "ruleset", "run", "search",
-    "secret", "skill", "ssh-key", "status", "variable", "version", "workflow",
-}
+def configured_gh_aliases():
+    try:
+        result = subprocess.run(
+            ["gh", "alias", "list"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ.copy(),
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode != 0:
+        return {}
+    aliases = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        name, expansion = line.split(":", 1)
+        name = name.strip()
+        expansion = expansion.strip()
+        if len(expansion) >= 2 and expansion[0] == expansion[-1] and expansion[0] in {"'", '"'}:
+            expansion = expansion[1:-1]
+        try:
+            parts = shlex.split(name)
+        except ValueError:
+            parts = name.split()
+        if parts and expansion:
+            aliases[tuple(parts)] = expansion
+    return aliases
 
 
-def gh_subcommand_pair(segment):
+def gh_positional_words(segment, limit=None):
     value_flags = {"-R", "--repo", "--hostname"}
     words = []
     cursor = 0
-    while cursor < len(segment) and len(words) < 2:
+    while cursor < len(segment) and (limit is None or len(words) < limit):
         item = segment[cursor]
         if item in value_flags and cursor + 1 < len(segment):
             cursor += 2
@@ -380,17 +403,60 @@ def gh_subcommand_pair(segment):
     return words
 
 
-def contains_pr_creation(tokens):
+def gh_subcommand_pair(segment):
+    return gh_positional_words(segment, 2)
+
+
+def alias_expansion_creates_pr(expansion, aliases, depth=0):
+    if depth > 4:
+        return True
+    if expansion.lstrip().startswith("!"):
+        return True
+    expansion_tokens = tokens_for(expansion)
+    expansion_words = gh_positional_words(expansion_tokens)
+    if len(expansion_words) >= 2 and expansion_words[0] == "pr" and expansion_words[1] in {"create", "new"}:
+        return True
+    if expansion_words and expansion_words[0] == "api" and creates_pr_api(["gh"] + expansion_tokens, 0):
+        return True
+    for alias, target in aliases.items():
+        if tuple(expansion_words[:len(alias)]) == alias:
+            if alias_expansion_creates_pr(target, aliases, depth + 1):
+                return True
+    return False
+
+
+def dynamic_command_creates_pr(tokens, index):
+    following = []
+    for item in tokens[index + 1:]:
+        if item in {";", "&&", "||", "|", "&", "(", ")"}:
+            break
+        following.append(item)
+    if following and following[0] in {"create", "new"}:
+        return True
+    return any(
+        first == "pr" and second in {"create", "new"}
+        for first, second in zip(following, following[1:])
+    )
+
+
+def contains_pr_creation(tokens, depth=0):
     command_positions = command_position_indices(tokens)
+    alias_cache = {}
     for index, token in enumerate(tokens):
-        if index in command_positions and has_expansion_syntax(token):
+        if depth < 5 and ("$" in token or "`" in token) and contains_pr_creation(tokens_for(token), depth + 1):
+            return True
+        if index in command_positions and has_expansion_syntax(token) and dynamic_command_creates_pr(tokens, index):
             return True
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
+            if "aliases" not in alias_cache:
+                alias_cache["aliases"] = configured_gh_aliases()
+            positional_words = gh_positional_words(segment)
+            for alias, expansion in alias_cache["aliases"].items():
+                if tuple(positional_words[:len(alias)]) == alias and alias_expansion_creates_pr(expansion, alias_cache["aliases"]):
+                    return True
             subcommands = gh_subcommand_pair(segment)
             if subcommands and has_expansion_syntax(subcommands[0]):
-                return True
-            if subcommands and subcommands[0] not in known_gh_commands:
                 return True
             if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
                 return True
@@ -410,7 +476,7 @@ def contains_pr_creation(tokens):
                     and "c" in option[1:]
                 )
                 if is_command_option and option_index + 1 < len(tokens):
-                    if contains_pr_creation(tokens_for(tokens[option_index + 1])):
+                    if contains_pr_creation(tokens_for(tokens[option_index + 1]), depth + 1):
                         return True
         if executable == "env":
             for option_index in range(index + 1, len(tokens)):

@@ -223,6 +223,11 @@ expect_hook_allowed() {
 }
 
 rm -f "$FIXTURE/.git/code-review-stamp"
+mkdir -p "$TMP/gh-alias-benign" "$TMP/gh-alias-bad" "$TMP/gh-alias-chain" "$TMP/gh-alias-shell"
+printf 'version: 1\naliases:\n  co: pr checkout\n' > "$TMP/gh-alias-benign/config.yml"
+printf 'version: 1\naliases:\n  pc: pr create\n' > "$TMP/gh-alias-bad/config.yml"
+printf 'version: 1\naliases:\n  px: pc\n  pc: pr create\n' > "$TMP/gh-alias-chain/config.yml"
+printf 'version: 1\naliases:\n  shx: "!echo hi"\n' > "$TMP/gh-alias-shell/config.yml"
 expect_check_fail "missing stamp is rejected"
 
 git -C "$FIXTURE" rev-parse HEAD > "$FIXTURE/.git/code-review-stamp"
@@ -347,6 +352,7 @@ gh pr create&&echo done
 gh pr create --fill && echo done
 gh pr create --fill --title "$(echo x)"
 gh pr create --fill --title $(gh pr create --fill)
+echo "$(gh pr create --fill)"
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
 gh api -X=POST repos/o/r/pulls -f title=x
@@ -361,8 +367,6 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
-gh pc --fill
-gh custom-extension --fill
 gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill
@@ -388,10 +392,28 @@ gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
 MATRIX
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
+  expect_hook_allowed "$harness" '$GIT status' "$FIXTURE" "$harness allows unrelated dynamic executables"
+  expect_hook_allowed "$harness" "gh custom-extension --fill" "$FIXTURE" "$harness allows unknown non-literal gh invocations"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"
   expect_hook_allowed "$harness" "gh api graphql --input query.json" "$FIXTURE" "$harness allows read-only GraphQL input files"
   expect_hook_allowed "$harness" "gh repo view" "$FIXTURE" "$harness allows known non-PR gh commands"
+  payload_for "$harness" "gh co 123" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-benign" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = allowed ]
+  ok $? "$harness allows a configured benign gh alias"
+  payload_for "$harness" "gh pc --fill" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-bad" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a configured create alias"
+  payload_for "$harness" "gh px --fill" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-chain" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a chained create alias"
+  payload_for "$harness" "gh shx" "$FIXTURE" > "$TMP/alias-payload.json"
+  outcome=$(GH_CONFIG_DIR="$TMP/gh-alias-shell" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/alias-payload.json" 2>/dev/null | classify_outcome)
+  [ "$outcome" = protected ]
+  ok $? "$harness denies a configured shell alias"
 done
 
 payload_for cursor "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/cursor-allow.json"
@@ -466,6 +488,7 @@ gh pr create&&echo done
 gh pr create --fill && echo done
 gh pr create --fill --title "$(echo x)"
 gh pr create --fill --title $(gh pr create --fill)
+echo "$(gh pr create --fill)"
 gh pr create>/tmp/pr-out
 gh api -X POST repos/o/r/pulls -f title=x
 gh api -X=POST repos/o/r/pulls -f title=x
@@ -480,8 +503,6 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
-gh pc --fill
-gh custom-extension --fill
 gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill

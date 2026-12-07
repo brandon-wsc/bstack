@@ -144,7 +144,7 @@ jobs:
 
 ## `.github/workflows/review-receipt.yml` (trusted receipt check)
 
-This workflow is separate because `pull_request` workflows are attacker-controlled when the PR modifies the workflow file. `pull_request_target` loads the workflow definition from the base repository, and the job checks out the trusted base before running the receipt checker. It never checks out or executes pull-request code. The `edited` event revalidates mutable PR bodies.
+This workflow is separate because `pull_request` workflows are attacker-controlled when the PR modifies the workflow file. `pull_request_target` loads the workflow definition from the base repository, and the job checks out the trusted base before running the receipt checker. It never checks out or executes pull-request code. The `edited` event revalidates mutable PR bodies. When the receipt is a required merge gate, branch protection must also require branches to be up to date before merging, or the repository must use a merge queue with equivalent revalidation, because base-branch movement does not itself emit a pull-request event.
 
 ```yaml
 name: Review Receipt
