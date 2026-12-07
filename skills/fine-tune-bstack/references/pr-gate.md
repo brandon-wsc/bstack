@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers, shell/API creation forms, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -171,6 +172,30 @@ def is_gh(token):
     return token == "gh" or token.endswith("/gh")
 
 
+expansion_chars = frozenset("$`{}*?[]~")
+
+
+def has_expansion_syntax(token):
+    return any(char in token for char in expansion_chars)
+
+
+def command_position_indices(tokens):
+    positions = {0}
+    for index, token in enumerate(tokens[:-1]):
+        if token in {";", "&&", "||", "|", "&"}:
+            positions.add(index + 1)
+    return positions
+
+
+def dynamic_file_reference(reference):
+    if reference in {"-", "/dev/stdin"}:
+        return True
+    lowered = reference.lower()
+    if re.match(r"^/(dev/fd|proc/self/fd|proc/[0-9]+/fd)/", lowered):
+        return True
+    return has_expansion_syntax(reference)
+
+
 def gh_command_segment(tokens, index):
     segment = []
     for token in tokens[index + 1:]:
@@ -276,6 +301,9 @@ def creates_pr_api(tokens, index):
     ):
         return True
 
+    if (method_passed and has_expansion_syntax(method)) or (endpoint and has_expansion_syntax(endpoint)):
+        return True
+
     normalized = normalized_endpoint(endpoint)
     graphql_endpoint = normalized.lstrip("/") == "graphql" or normalized.endswith("/graphql")
     if graphql_endpoint:
@@ -283,10 +311,13 @@ def creates_pr_api(tokens, index):
         if "createPullRequest" in joined:
             return True
         for reference in graphql_files + input_files:
-            if reference == "-":
+            if dynamic_file_reference(reference):
                 return True
             reference_path = reference if os.path.isabs(reference) else os.path.join(cwd, reference)
             try:
+                reference_stat = os.stat(reference_path)
+                if not stat.S_ISREG(reference_stat.st_mode):
+                    return True
                 graphql_document = open(reference_path, encoding="utf-8").read()
             except (OSError, UnicodeError, ValueError):
                 return True
@@ -330,15 +361,24 @@ def gh_subcommand_pair(segment):
 
 
 def contains_pr_creation(tokens):
+    command_positions = command_position_indices(tokens)
     for index, token in enumerate(tokens):
+        if index in command_positions and has_expansion_syntax(token):
+            return True
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
             subcommands = gh_subcommand_pair(segment)
+            if subcommands and has_expansion_syntax(subcommands[0]):
+                return True
+            if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
+                return True
             if len(subcommands) >= 2 and subcommands[0] == "pr" and subcommands[1] in {"create", "new"}:
                 return True
             if creates_pr_api(tokens, index):
                 return True
         executable = token.rsplit("/", 1)[-1]
+        if executable in {"xargs", "parallel"} and any(is_gh(later) for later in tokens[index + 1:]):
+            return True
         if executable in {"bash", "sh", "zsh", "dash", "fish", "ksh"}:
             for option_index in range(index + 1, len(tokens)):
                 option = tokens[option_index]
@@ -384,6 +424,10 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
+if any(char in command for char in expansion_chars):
+    deny("Blocked: `gh pr create` must use literal arguments. Parameter, brace, tilde, and glob expansions are denied because they can alter the argv after inspection.")
+    raise SystemExit
+
 git_retargeting_env = [name for name in os.environ if is_git_retargeting_name(name)]
 if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
     deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
@@ -409,6 +453,25 @@ if any(
     deny("Blocked: `gh pr create` may not use `-R`/`--repo` or `-H`/`--head`; the review receipt only applies to the current branch in the current repository.")
     raise SystemExit
 
+requested_base = ""
+cursor = 0
+while cursor < len(creation_options):
+    option = creation_options[cursor]
+    if option == "--":
+        break
+    if option in {"-B", "--base"}:
+        if cursor + 1 >= len(creation_options):
+            deny("Blocked: `gh pr create` has a `--base` option without a value.")
+            raise SystemExit
+        requested_base = creation_options[cursor + 1]
+        cursor += 2
+        continue
+    if option.startswith("--base="):
+        requested_base = option.split("=", 1)[1]
+    elif option.startswith("-B") and len(option) > 2:
+        requested_base = option[2:]
+    cursor += 1
+
 try:
     top = subprocess.run(
         ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
@@ -430,7 +493,10 @@ if not os.path.isfile(checker):
     deny("Blocked: active worktree does not have .agents/hooks/pr-gate-check.sh.")
     raise SystemExit
 
-result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=scrubbed_git_env())
+check_env = scrubbed_git_env()
+if requested_base:
+    check_env["PR_GATE_REQUESTED_BASE"] = requested_base
+result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=check_env)
 if result.returncode != 0:
     reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
     deny(reason)
@@ -442,7 +508,7 @@ PY
 
 ## `.agents/hooks/pr-gate-check.sh`
 
-Strictly verifies the v1 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=1`, `base`, `head`, `merge_base`, and `diff_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, and a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`.
+Strictly verifies the v2 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=2`, `base`, `head`, `merge_base`, `diff_sha256`, and `resolution_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`, and any post-review change to remotes, URL rewrites, branch upstreams, or `gh-merge-base` resolution inputs. When `--base` or branch `gh-merge-base` is available, the resolved base commit must equal the stamped base.
 
 ```bash
 #!/bin/bash
@@ -462,7 +528,7 @@ stamp="$GIT_DIR/code-review-stamp"
 [ -f "$stamp" ] || fail "code-review has not run on this branch — run /bstack-code-review."
 
 python3 - "$stamp" "$HEAD" <<'PY' || exit 1
-import hashlib, json, subprocess, sys
+import hashlib, json, os, subprocess, sys
 
 stamp_path, head = sys.argv[1:3]
 
@@ -475,15 +541,35 @@ try:
 except (OSError, json.JSONDecodeError):
     fail("code-review stamp is malformed — re-run /bstack-code-review.")
 
-if not isinstance(data, dict) or data.get("version") != 1:
-    fail("code-review stamp is not a v1 stamp — re-run /bstack-code-review.")
+if not isinstance(data, dict) or data.get("version") != 2:
+    fail("code-review stamp is not a v2 stamp — re-run /bstack-code-review.")
 
-required = ("base", "head", "merge_base", "diff_sha256")
+required = ("base", "head", "merge_base", "diff_sha256", "resolution_sha256")
 if any(not isinstance(data.get(key), str) or not data.get(key) for key in required):
     fail("code-review stamp is missing required fields — re-run /bstack-code-review.")
 
 if data["head"] != head:
     fail(f"code-review stamped head {data['head']}, which is not HEAD ({head}) — re-run /bstack-code-review.")
+
+
+def optional_git(*args):
+    return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+requested_base = os.environ.get("PR_GATE_REQUESTED_BASE", "")
+if not requested_base:
+    branch_result = optional_git("symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = branch_result.stdout.decode(errors="replace").strip() if branch_result.returncode == 0 else ""
+    if branch:
+        configured_base = optional_git("config", "--get", f"branch.{branch}.gh-merge-base")
+        if configured_base.returncode == 0:
+            requested_base = configured_base.stdout.decode(errors="replace").strip()
+if requested_base:
+    resolved_base = optional_git("rev-parse", "--verify", f"{requested_base}^{{commit}}")
+    if resolved_base.returncode != 0:
+        fail(f"cannot resolve requested PR base '{requested_base}' in the reviewed worktree — re-run /bstack-code-review.")
+    if resolved_base.stdout.decode().strip() != data["base"]:
+        fail(f"requested PR base '{requested_base}' does not resolve to the stamped base commit — re-run /bstack-code-review.")
 
 
 def canonical_diff_digest(raw):
@@ -504,6 +590,52 @@ def git(*args):
         fail("cannot recompute the reviewed diff — re-run /bstack-code-review.")
     return result.stdout
 
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+def resolution_inputs_digest():
+    branch_result = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    branch = branch_result.stdout.strip() if branch_result.returncode == 0 else b""
+    raw_config = git("config", "--null", "--list")
+    branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+    branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+    entries = []
+    for record in raw_config.split(b"\0"):
+        if not record or b"\n" not in record:
+            continue
+        key, value = record.split(b"\n", 1)
+        lowered = key.lower()
+        relevant = (
+            lowered.startswith(b"remote.")
+            or lowered.startswith(b"url.")
+            or lowered == b"push.default"
+            or (
+                branch_prefix
+                and lowered.startswith(branch_prefix)
+                and lowered[len(branch_prefix):] in branch_keys
+            )
+        )
+        if relevant:
+            entries.append((key, value))
+    digest = hashlib.sha256()
+    feed_len_prefixed(digest, branch)
+    for key, value in entries:
+        feed_len_prefixed(digest, key)
+        feed_len_prefixed(digest, value)
+    return digest.hexdigest()
+
+
+resolution_digest = resolution_inputs_digest()
+if resolution_digest != data["resolution_sha256"]:
+    fail("git remote, branch upstream, URL rewrite, or gh resolution configuration changed after review — re-run /bstack-code-review.")
+
 merge_base = git("merge-base", data["base"], head).decode().strip()
 if merge_base != data["merge_base"]:
     fail(
@@ -523,7 +655,7 @@ PY
 
 ## `.agents/hooks/pr-gate-stamp.sh`
 
-`pr-gate-stamp.sh <base-ref>` resolves the base commit and `HEAD`, computes their merge-base, refuses an empty diff, and atomically writes the v1 JSON stamp to `$(git rev-parse --git-dir)/code-review-stamp`. On success it prints exactly one receipt line: `bstack-review-receipt: v1 head=<head> merge_base=<merge_base> diff_sha256=<hash>`.
+`pr-gate-stamp.sh <base-ref>` resolves the base commit and `HEAD`, computes their merge-base, refuses an empty diff, and atomically writes the v2 JSON stamp to `$(git rev-parse --git-dir)/code-review-stamp`. The stamp also hashes the git configuration inputs that influence repository and base resolution. On success it prints exactly one receipt line: `bstack-review-receipt: v2 head=<head> base=<base> merge_base=<merge_base> diff_sha256=<hash>`.
 
 ```bash
 #!/bin/bash
@@ -552,9 +684,21 @@ merge_base=$(git merge-base "$base" "$head" 2>/dev/null) || {
   exit 1
 }
 
-hash=$(python3 - "$merge_base" "$head" <<'PY'
+computed=$(python3 - "$merge_base" "$head" <<'PY'
 import hashlib, subprocess, sys
 merge_base, head = sys.argv[1:3]
+
+
+def git_bytes(*args):
+    result = subprocess.run(
+        ["git", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(args[0])
+    return result.stdout
+
 
 def canonical_diff_digest(raw):
     fields = raw.split(b"\0")
@@ -567,41 +711,85 @@ def canonical_diff_digest(raw):
         records.append(fields[index] + b"\0" + fields[index + 1] + b"\0")
     return hashlib.sha256(b"".join(sorted(records))).hexdigest(), records
 
-result = subprocess.run(
-    ["git", "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-)
-if result.returncode != 0:
-    raise SystemExit(1)
+
+def feed_len_prefixed(digest, value):
+    digest.update(len(value).to_bytes(8, "big"))
+    digest.update(value)
+
+
+def resolution_inputs_digest():
+    try:
+        branch = git_bytes("symbolic-ref", "--quiet", "--short", "HEAD").strip()
+    except RuntimeError:
+        branch = b""
+    raw_config = git_bytes("config", "--null", "--list")
+    branch_prefix = b"branch." + branch.lower() + b"." if branch else b""
+    branch_keys = {b"remote", b"pushremote", b"merge", b"gh-merge-base"}
+    entries = []
+    for record in raw_config.split(b"\0"):
+        if not record or b"\n" not in record:
+            continue
+        key, value = record.split(b"\n", 1)
+        lowered = key.lower()
+        relevant = (
+            lowered.startswith(b"remote.")
+            or lowered.startswith(b"url.")
+            or lowered == b"push.default"
+            or (
+                branch_prefix
+                and lowered.startswith(branch_prefix)
+                and lowered[len(branch_prefix):] in branch_keys
+            )
+        )
+        if relevant:
+            entries.append((key, value))
+    digest = hashlib.sha256()
+    feed_len_prefixed(digest, branch)
+    for key, value in entries:
+        feed_len_prefixed(digest, key)
+        feed_len_prefixed(digest, value)
+    return digest.hexdigest()
+
+
 try:
-    digest, records = canonical_diff_digest(result.stdout)
-except ValueError:
+    raw_diff = git_bytes(
+        "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head
+    )
+    digest, records = canonical_diff_digest(raw_diff)
+    if not records:
+        raise ValueError("empty diff")
+    print(digest)
+    print(resolution_inputs_digest())
+except (RuntimeError, ValueError):
     raise SystemExit(1)
-if not records:
-    raise SystemExit(1)
-print(digest)
 PY
 ) || {
   echo "pr-gate: refusing to stamp an empty diff, or python3/git diff-tree failed." >&2
   exit 1
 }
+hash=$(printf '%s\n' "$computed" | sed -n '1p')
+resolution_hash=$(printf '%s\n' "$computed" | sed -n '2p')
+if [ -z "$hash" ] || [ -z "$resolution_hash" ]; then
+  echo "pr-gate: python3 returned incomplete stamp data." >&2
+  exit 1
+fi
 
 stamp="$GIT_DIR/code-review-stamp"
 tmp=$(mktemp "${stamp}.XXXXXX") || {
   echo "pr-gate: cannot create a temporary stamp file." >&2
   exit 1
 }
-python3 - "$tmp" "$base" "$head" "$merge_base" "$hash" <<'PY' || {
+python3 - "$tmp" "$base" "$head" "$merge_base" "$hash" "$resolution_hash" <<'PY' || {
 import json, sys
-path, base, head, merge_base, digest = sys.argv[1:6]
+path, base, head, merge_base, digest, resolution_digest = sys.argv[1:7]
 with open(path, "w") as handle:
     json.dump({
-        "version": 1,
+        "version": 2,
         "base": base,
         "head": head,
         "merge_base": merge_base,
         "diff_sha256": digest,
+        "resolution_sha256": resolution_digest,
     }, handle, separators=(",", ":"))
     handle.write("\n")
 PY
@@ -615,7 +803,7 @@ mv -f "$tmp" "$stamp" || {
   exit 1
 }
 
-printf 'bstack-review-receipt: v1 head=%s merge_base=%s diff_sha256=%s\n' "$head" "$merge_base" "$hash"
+printf 'bstack-review-receipt: v2 head=%s base=%s merge_base=%s diff_sha256=%s\n' "$head" "$base" "$merge_base" "$hash"
 ```
 
 ## Harness wiring
