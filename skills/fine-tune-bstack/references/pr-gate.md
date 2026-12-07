@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v1 stamp in the payload worktree. Other detected creation forms are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -85,7 +85,7 @@ args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
 if tool_call or hook_event:
     harness = "antigravity"
-elif tool_input:
+elif tool_input or snake_event == "PreToolUse":
     harness = "devin"
 else:
     harness = "cursor"
@@ -324,18 +324,14 @@ def contains_pr_creation(tokens):
     return False
 
 
-try:
-    tokens = tokens_for(command)
-except Exception:
-    deny("pr-gate: could not parse the shell command — denying the command.")
-    raise SystemExit
+tokens = tokens_for(command)
 
 if not contains_pr_creation(tokens):
     allow()
     raise SystemExit
 
 plain_literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
-sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+-u[ \t]+GIT_DIR[ \t]+-u[ \t]+GIT_WORK_TREE[ \t]+-u[ \t]+GH_CONFIG_DIR[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
 literal = plain_literal or sanitized_literal
 shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
 has_command_substitution = re.search(r"\$\(|`", command) is not None
@@ -344,16 +340,33 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
+git_retargeting_env = [
+    name for name in os.environ
+    if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR"}
+    or name.startswith("GIT_CONFIG_KEY_")
+]
 if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
     deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
+    raise SystemExit
+if sanitized_literal:
+    git_retargeting_env = [
+        name for name in git_retargeting_env
+        if name not in {"GIT_DIR", "GIT_WORK_TREE", "GH_CONFIG_DIR"}
+    ]
+if git_retargeting_env:
+    deny("Blocked: unset git and gh configuration environment overrides before opening a pull request so the command cannot be retargeted outside this repository.")
     raise SystemExit
 
 creation_options = tokens[tokens.index("create") + 1:]
 if any(
-    token in {"-R", "--repo"} or token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)
+    token in {"-R", "--repo", "-H", "--head"}
+    or token.startswith("--repo=")
+    or token.startswith("--head=")
+    or (token.startswith("-R") and len(token) > 2)
+    or (token.startswith("-H") and len(token) > 2)
     for token in creation_options
 ):
-    deny("Blocked: `gh pr create` may not use `-R`/`--repo`; the review receipt only applies to the current repository.")
+    deny("Blocked: `gh pr create` may not use `-R`/`--repo` or `-H`/`--head`; the review receipt only applies to the current branch in the current repository.")
     raise SystemExit
 
 try:
@@ -388,7 +401,7 @@ PY
 
 ## `.agents/hooks/pr-gate-check.sh`
 
-Strictly verifies the v1 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=1`, `base`, `head`, `merge_base`, and `diff_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, and a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`. After a successful check it execs any remaining arguments, so it can still wrap a command.
+Strictly verifies the v1 JSON stamp at `$(git rev-parse --git-dir)/code-review-stamp`. Required fields are `version=1`, `base`, `head`, `merge_base`, and `diff_sha256`. It rejects a legacy HEAD-only stamp, a malformed stamp, a stamp whose `head` is not `HEAD`, a stamp whose `merge_base` is not `git merge-base <base> HEAD`, and a stamp whose `diff_sha256` is not the canonical sha256 of the sorted raw `git diff-tree` entries for `<merge_base> HEAD`.
 
 ```bash
 #!/bin/bash
@@ -465,8 +478,6 @@ except ValueError:
 if digest != data["diff_sha256"]:
     fail("code-review stamp diff hash does not match the current diff — re-run /bstack-code-review.")
 PY
-
-[ $# -eq 0 ] || exec "$@"
 ```
 
 ## `.agents/hooks/pr-gate-stamp.sh`

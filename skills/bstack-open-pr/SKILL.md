@@ -33,7 +33,7 @@ If the diff touches HTTP endpoints, UI, CLI, or worker behavior, ensure you have
 
 ### 4. Push and open the PR
 
-Push the branch (`git push -u origin HEAD`) and create the PR via `env -u GH_REPO -u GH_HOST gh pr create` so ambient gh environment variables cannot retarget the create (or the harness's built-in PR tool when provided):
+Push the branch (`git push -u origin HEAD`) and create the PR via `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` so ambient gh and git environment variables cannot retarget the create. In repositories with `pr-gate`, do not use a harness built-in PR tool because the shell hook cannot observe it:
 
 - **Base**: `<base>` (default `main`).
 - **Title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
@@ -74,4 +74,4 @@ Post the PR URL and stop.
 
 ## When `pr-gate` blocks `gh pr create`
 
-If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing, malformed, or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD` and the exact branch diff, then retry the sanitized `env -u GH_REPO -u GH_HOST gh pr create` command.
+If `.agents/hooks/pr-gate-check.sh` rejects the command with a missing, malformed, or stale `code-review` stamp, re-run `/bstack-code-review` in the active worktree so the stamp matches `HEAD` and the exact branch diff, then retry the sanitized `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` command.

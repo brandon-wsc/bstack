@@ -74,7 +74,7 @@ args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
 if tool_call or hook_event:
     harness = "antigravity"
-elif tool_input:
+elif tool_input or snake_event == "PreToolUse":
     harness = "devin"
 else:
     harness = "cursor"
@@ -313,18 +313,14 @@ def contains_pr_creation(tokens):
     return False
 
 
-try:
-    tokens = tokens_for(command)
-except Exception:
-    deny("pr-gate: could not parse the shell command — denying the command.")
-    raise SystemExit
+tokens = tokens_for(command)
 
 if not contains_pr_creation(tokens):
     allow()
     raise SystemExit
 
 plain_literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
-sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+-u[ \t]+GIT_DIR[ \t]+-u[ \t]+GIT_WORK_TREE[ \t]+-u[ \t]+GH_CONFIG_DIR[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
 literal = plain_literal or sanitized_literal
 shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
 has_command_substitution = re.search(r"\$\(|`", command) is not None
@@ -333,16 +329,33 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
+git_retargeting_env = [
+    name for name in os.environ
+    if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR"}
+    or name.startswith("GIT_CONFIG_KEY_")
+]
 if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
     deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
+    raise SystemExit
+if sanitized_literal:
+    git_retargeting_env = [
+        name for name in git_retargeting_env
+        if name not in {"GIT_DIR", "GIT_WORK_TREE", "GH_CONFIG_DIR"}
+    ]
+if git_retargeting_env:
+    deny("Blocked: unset git and gh configuration environment overrides before opening a pull request so the command cannot be retargeted outside this repository.")
     raise SystemExit
 
 creation_options = tokens[tokens.index("create") + 1:]
 if any(
-    token in {"-R", "--repo"} or token.startswith("--repo=") or (token.startswith("-R") and len(token) > 2)
+    token in {"-R", "--repo", "-H", "--head"}
+    or token.startswith("--repo=")
+    or token.startswith("--head=")
+    or (token.startswith("-R") and len(token) > 2)
+    or (token.startswith("-H") and len(token) > 2)
     for token in creation_options
 ):
-    deny("Blocked: `gh pr create` may not use `-R`/`--repo`; the review receipt only applies to the current repository.")
+    deny("Blocked: `gh pr create` may not use `-R`/`--repo` or `-H`/`--head`; the review receipt only applies to the current branch in the current repository.")
     raise SystemExit
 
 try:

@@ -230,6 +230,13 @@ PY
   ok $? "$harness payload without a command is denied"
 done
 
+python3 - <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
+import json
+print(json.dumps({"hook_event_name": "PreToolUse", "cwd": "/tmp"}), end="")
+PY
+[ "$(cat $TMP/pr-gate-outcome)" = protected ]
+ok $? "malformed devin-shaped payload is denied"
+
 mkdir -p "$TMP/no-python-bin"
 for tool in cat git; do
   tool_path=$(command -v "$tool")
@@ -251,6 +258,8 @@ gh pr create --fill
 gh -R o/r pr create --fill
 gh pr create -R victim/repo --fill
 gh pr create --repo victim/repo --fill
+gh pr create --head otherowner:branch --fill
+gh pr create -H otherbranch --fill
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
@@ -324,7 +333,13 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
     outcome=$(GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = protected ]
     ok $? "$harness denies ambient GH_HOST retargeting"
-    payload_for "$harness" "env -u GH_REPO -u GH_HOST gh pr create --fill" "$FIXTURE" > "$TMP/sanitized-payload.json"
+    outcome=$(GIT_DIR="$TMP/victim.git" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GIT_DIR retargeting"
+    outcome=$(GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GH_CONFIG_DIR retargeting"
+    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill" "$FIXTURE" > "$TMP/sanitized-payload.json"
     outcome=$(GH_REPO=victim/repo GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = allowed ]
     ok $? "$harness allows an explicitly sanitized create"
@@ -334,6 +349,8 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
 gh -R o/r pr create --fill
 gh pr create -R victim/repo --fill
 gh pr create --repo victim/repo --fill
+gh pr create --head otherowner:branch --fill
+gh pr create -H otherbranch --fill
 /usr/bin/gh pr create --fill
 command gh pr create --fill
 "gh" pr create --fill
@@ -436,6 +453,7 @@ text = (root / ".github/workflows/ci.yml").read_text()
 assert "HEAD_REF: ${{ github.head_ref }}" in text
 assert "branch='${{ github.head_ref }}'" not in text
 assert "scripts/test-pr-gate.sh" in text
+assert "edited" in text
 receipt = (root / ".github/workflows/review-receipt.yml").read_text()
 assert "pull_request_target:" in receipt
 assert "edited" in receipt

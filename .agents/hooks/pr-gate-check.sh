@@ -72,5 +72,3 @@ except ValueError:
 if digest != data["diff_sha256"]:
     fail("code-review stamp diff hash does not match the current diff — re-run /bstack-code-review.")
 PY
-
-[ $# -eq 0 ] || exec "$@"
