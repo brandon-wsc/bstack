@@ -21,8 +21,9 @@ Run `git fetch origin <base>` and `git log origin/<base>..HEAD --oneline`:
 ### 2. Run two-axis review and stamp the reviewed diff
 
 Run `/bstack-code-review` on the full branch diff (`origin/<base>...HEAD`).
-- Fix any blocking findings, commit, and re-run `/bstack-code-review` so `.agents/hooks/pr-gate-stamp.sh` writes a stamp matching `HEAD` and the exact reviewed diff.
-- Copy the printed `bstack-review-receipt` line unchanged into `## Verification` in the PR body.
+- Fix any blocking findings, commit, and re-run `/bstack-code-review` so the review covers the final `HEAD` and exact branch diff.
+- Push the branch with `git push -u origin HEAD` before stamping when the upstream is not already final. Setting upstream changes resolution inputs, and the stamp deliberately binds those inputs.
+- Run `.agents/hooks/pr-gate-stamp.sh` only after the upstream and remote resolution configuration is final, then copy the printed `bstack-review-receipt` line unchanged into `## Verification` in the PR body.
 - If the review triggers `adversarial review triggered — run /interrogate`, consider running `/interrogate` and noting its result in the PR thread (advisory; does not block stamping).
 
 Any commit, amend, or rebase after stamping invalidates `code-review-stamp` — re-run `/bstack-code-review` before step 4.
@@ -33,7 +34,7 @@ If the diff touches HTTP endpoints, UI, CLI, or worker behavior, ensure you have
 
 ### 4. Push and open the PR
 
-Push the branch (`git push -u origin HEAD`) and create the PR via `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` so ambient gh and git environment variables cannot retarget the create. Pass `--base <base>` explicitly. Use `--body-file` for the body because the gate rejects shell expansion in the create argv. In repositories with `pr-gate`, do not use a harness built-in PR tool because the shell hook cannot observe it:
+Push the branch if needed (`git push -u origin HEAD`, normally a no-op after step 2) and create the PR via `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` so ambient gh and git environment variables cannot retarget the create. Pass `--base <base>` explicitly. Use `--body-file` for the body because the gate rejects shell expansion in the create argv. In repositories with `pr-gate`, do not use a harness built-in PR tool because the shell hook cannot observe it:
 
 - **Base**: `<base>` (default `main`).
 - **Title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
