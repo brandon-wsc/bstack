@@ -361,6 +361,8 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
+gh pc --fill
+gh custom-extension --fill
 gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill
@@ -389,6 +391,7 @@ MATRIX
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"
   expect_hook_allowed "$harness" "gh api graphql --input query.json" "$FIXTURE" "$harness allows read-only GraphQL input files"
+  expect_hook_allowed "$harness" "gh repo view" "$FIXTURE" "$harness allows known non-PR gh commands"
 done
 
 payload_for cursor "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/cursor-allow.json"
@@ -477,6 +480,8 @@ gh api 'repos/o/r/pulls#x' -f title=x
 gh api --preview baptiste repos/o/r/pulls -f title=x
 gh api -p baptiste repos/o/r/pulls -f title=x
 gh pr new --fill
+gh pc --fill
+gh custom-extension --fill
 gh ${P:-pr} create --fill
 gh pr ${A:-create} --fill
 gh pr create --re${P:-}po=victim/repo --fill

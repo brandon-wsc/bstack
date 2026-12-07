@@ -337,6 +337,15 @@ def creates_pr_api(tokens, index):
     return has_payload
 
 
+known_gh_commands = {
+    "agent-task", "alias", "api", "attestation", "auth", "browse", "cache",
+    "codespace", "completion", "config", "copilot", "cs", "discussion", "event",
+    "extension", "gist", "gpg-key", "help", "issue", "label", "licenses", "org",
+    "preview", "pr", "project", "release", "repo", "ruleset", "run", "search",
+    "secret", "skill", "ssh-key", "status", "variable", "version", "workflow",
+}
+
+
 def gh_subcommand_pair(segment):
     value_flags = {"-R", "--repo", "--hostname"}
     words = []
@@ -369,6 +378,8 @@ def contains_pr_creation(tokens):
             segment = gh_command_segment(tokens, index)
             subcommands = gh_subcommand_pair(segment)
             if subcommands and has_expansion_syntax(subcommands[0]):
+                return True
+            if subcommands and subcommands[0] not in known_gh_commands:
                 return True
             if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
                 return True

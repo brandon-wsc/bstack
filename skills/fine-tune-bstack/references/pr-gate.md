@@ -4,7 +4,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 ## `.agents/hooks/pr-gate.sh`
 
-Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers, shell/API creation forms, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
+Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers, shell/API creation forms, unknown first-class `gh` subcommands (including aliases and extensions), and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
 Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
 
@@ -348,6 +348,15 @@ def creates_pr_api(tokens, index):
     return has_payload
 
 
+known_gh_commands = {
+    "agent-task", "alias", "api", "attestation", "auth", "browse", "cache",
+    "codespace", "completion", "config", "copilot", "cs", "discussion", "event",
+    "extension", "gist", "gpg-key", "help", "issue", "label", "licenses", "org",
+    "preview", "pr", "project", "release", "repo", "ruleset", "run", "search",
+    "secret", "skill", "ssh-key", "status", "variable", "version", "workflow",
+}
+
+
 def gh_subcommand_pair(segment):
     value_flags = {"-R", "--repo", "--hostname"}
     words = []
@@ -380,6 +389,8 @@ def contains_pr_creation(tokens):
             segment = gh_command_segment(tokens, index)
             subcommands = gh_subcommand_pair(segment)
             if subcommands and has_expansion_syntax(subcommands[0]):
+                return True
+            if subcommands and subcommands[0] not in known_gh_commands:
                 return True
             if len(subcommands) >= 2 and subcommands[0] == "pr" and has_expansion_syntax(subcommands[1]):
                 return True
