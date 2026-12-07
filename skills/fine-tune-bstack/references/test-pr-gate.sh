@@ -424,6 +424,7 @@ for harness in cursor devin antigravity; do
   done < <({ printf '%s\n' 'gh pr create --fill'; creation_bypass_matrix; })
   expect_hook_allowed "$harness" "git status" "$FIXTURE" "$harness allows non-PR shell commands"
   expect_hook_allowed "$harness" '$GIT status' "$FIXTURE" "$harness allows unrelated dynamic executables"
+  expect_hook_allowed "$harness" '$DB new migration' "$FIXTURE" "$harness allows unrelated dynamic create-like commands"
   expect_hook_allowed "$harness" "echo 123 | xargs gh pr checkout" "$FIXTURE" "$harness allows xargs with a complete benign gh command"
   expect_hook_allowed "$harness" "$quoted_heredoc_command" "$FIXTURE" "$harness allows gh text in a quoted heredoc"
   expect_hook_allowed "$harness" "$unquoted_heredoc_command" "$FIXTURE" "$harness allows gh text in an unquoted heredoc"

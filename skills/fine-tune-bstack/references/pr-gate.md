@@ -50,6 +50,8 @@ def internal_error_hook(exc_type, exc_value, exc_traceback):
         print(json.dumps({"decision": "deny", "reason": message}))
     else:
         print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
+    sys.stdout.flush()
+    os._exit(2)
 
 
 sys.excepthook = internal_error_hook
@@ -461,8 +463,6 @@ def dynamic_command_creates_pr(tokens, index):
         if item in {";", "&&", "||", "|", "&", "(", ")"}:
             break
         following.append(item)
-    if following and following[0] in {"create", "new"}:
-        return True
     return any(
         first == "pr" and second in {"create", "new"}
         for first, second in zip(following, following[1:])
