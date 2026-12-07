@@ -256,6 +256,9 @@ for harness in cursor devin antigravity; do
   done <<'MATRIX'
 gh pr create --fill
 gh -R o/r pr create --fill
+gh pr -R victim/repo create --fill
+gh pr --repo=o/r create --fill
+gh pr -Rvictim/repo create --fill
 gh pr create -R victim/repo --fill
 gh pr create --repo victim/repo --fill
 gh pr create --head otherowner:branch --fill
@@ -340,13 +343,16 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
     [ "$outcome" = protected ]
     ok $? "$harness denies ambient GH_CONFIG_DIR retargeting"
     payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill" "$FIXTURE" > "$TMP/sanitized-payload.json"
-    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
+    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example GIT_DIR="$TMP/victim.git" GIT_WORK_TREE="$TMP/victim" GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = allowed ]
     ok $? "$harness allows an explicitly sanitized create"
     while IFS= read -r command; do
       expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
     done <<'STRICT_MATRIX'
 gh -R o/r pr create --fill
+gh pr -R victim/repo create --fill
+gh pr --repo=o/r create --fill
+gh pr -Rvictim/repo create --fill
 gh pr create -R victim/repo --fill
 gh pr create --repo victim/repo --fill
 gh pr create --head otherowner:branch --fill
@@ -413,6 +419,9 @@ root = pathlib.Path(sys.argv[1])
 devin = json.loads((root / ".devin/hooks.v1.json").read_text())
 assert "hooks" not in devin
 assert "PreToolUse" in devin
+devin_command = devin["PreToolUse"][0]["hooks"][0]["command"]
+assert "DEVIN_PROJECT_DIR" in devin_command
+assert '\"decision\":\"block\"' in devin_command
 cursor = json.loads((root / ".cursor/hooks.json").read_text())
 hook = cursor["hooks"]["beforeShellExecution"][0]
 assert hook.get("failClosed") is True
@@ -439,11 +448,22 @@ PY
     [ "$outcome" = allowed ]
     ok $? "antigravity wiring resolves from $(basename "$hook_cwd")"
   done
+  devin_command=$(python3 - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+data = json.loads((root / ".devin/hooks.v1.json").read_text())
+print(data["PreToolUse"][0]["hooks"][0]["command"])
+PY
+)
+  payload_for devin "gh pr create --fill" "$FIXTURE" > "$TMP/devin-payload.json"
   mv "$FIXTURE/.agents/hooks/pr-gate.sh" "$FIXTURE/.agents/hooks/pr-gate.sh.off"
   outcome=$( (cd "$FIXTURE" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
+  devin_outcome=$(DEVIN_PROJECT_DIR="$FIXTURE" sh -c "$devin_command" < "$TMP/devin-payload.json" 2>/dev/null | classify_outcome)
   mv "$FIXTURE/.agents/hooks/pr-gate.sh.off" "$FIXTURE/.agents/hooks/pr-gate.sh"
   [ "$outcome" = protected ]
   ok $? "antigravity wiring denies when hook script is missing"
+  [ "$devin_outcome" = protected ]
+  ok $? "devin wiring denies when hook script is missing"
 fi
 
 python3 - "$ROOT" <<'PY' >/dev/null

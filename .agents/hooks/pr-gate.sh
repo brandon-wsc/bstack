@@ -29,6 +29,27 @@ import sys
 raw = sys.argv[1]
 
 
+def is_git_retargeting_name(name):
+    return (
+        name in {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+            "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR",
+        }
+        or name.startswith("GIT_CONFIG")
+        or name.startswith("GIT_NAMESPACE_")
+    )
+
+
+def scrubbed_git_env():
+    env = os.environ.copy()
+    for name in list(env):
+        if is_git_retargeting_name(name) or name in {"GH_REPO", "GH_HOST"}:
+            env.pop(name, None)
+    return env
+
+
 def combined_deny(message):
     print(json.dumps({
         "decision": "block",
@@ -274,13 +295,36 @@ def creates_pr_api(tokens, index):
     return has_payload
 
 
+def gh_subcommand_pair(segment):
+    value_flags = {"-R", "--repo", "--hostname"}
+    words = []
+    cursor = 0
+    while cursor < len(segment) and len(words) < 2:
+        item = segment[cursor]
+        if item in value_flags and cursor + 1 < len(segment):
+            cursor += 2
+            continue
+        if item.startswith("-R") and len(item) > 2:
+            cursor += 1
+            continue
+        if any(item.startswith(flag + "=") for flag in value_flags if flag.startswith("--")):
+            cursor += 1
+            continue
+        if item.startswith("-"):
+            cursor += 1
+            continue
+        words.append(item)
+        cursor += 1
+    return words
+
+
 def contains_pr_creation(tokens):
     for index, token in enumerate(tokens):
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
-            for position in range(len(segment) - 1):
-                if segment[position:position + 2] in (["pr", "create"], ["pr", "new"]):
-                    return True
+            subcommands = gh_subcommand_pair(segment)
+            if len(subcommands) >= 2 and subcommands[0] == "pr" and subcommands[1] in {"create", "new"}:
+                return True
             if creates_pr_api(tokens, index):
                 return True
         executable = token.rsplit("/", 1)[-1]
@@ -329,11 +373,7 @@ if not literal or has_control_operator:
     deny("Blocked: only a single literal `gh pr create` command may open a pull request. Rewritten, quoted, wrapped, chained, or API creation forms are denied.")
     raise SystemExit
 
-git_retargeting_env = [
-    name for name in os.environ
-    if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR"}
-    or name.startswith("GIT_CONFIG_KEY_")
-]
+git_retargeting_env = [name for name in os.environ if is_git_retargeting_name(name)]
 if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HOST")):
     deny("Blocked: unset GH_REPO and GH_HOST before opening a pull request so the command cannot be retargeted outside this repository.")
     raise SystemExit
@@ -364,6 +404,7 @@ try:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        env=scrubbed_git_env(),
     )
 except OSError:
     deny("Blocked: pr-gate could not resolve the active git worktree.")
@@ -378,7 +419,7 @@ if not os.path.isfile(checker):
     deny("Blocked: active worktree does not have .agents/hooks/pr-gate-check.sh.")
     raise SystemExit
 
-result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+result = subprocess.run(["bash", checker], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=scrubbed_git_env())
 if result.returncode != 0:
     reason = result.stderr.decode(errors="replace").strip() or "pr-gate: code-review stamp verification failed."
     deny(reason)
