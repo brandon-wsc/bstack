@@ -37,7 +37,7 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 2. **`docs/adr/`** — active-only ADR directory for architectural/contract decisions (ADR create/rewrite/delete requires human approval).
 3. **`.github/pull_request_template.md`** — `poteto-mode` briefing sections + `ADR:` / `Breaking:` footer.
 4. **CI `conventions`, `pr_gate`, and `secrets` (`gitleaks`), plus trusted `review-receipt` workflow** — head branch Conventional Branch check, ASCII-only Conventional Commit PR title check (≤72 chars), hook payload matrix, full-history secret scan, and a `pull_request_target` receipt check loaded from the trusted base.
-5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, and `pr-gate-stamp.sh` wired into `.agents/hooks.json`, `.devin/hooks.v1.json`, and `.cursor/hooks.json` (Claude Code shell wiring is currently not installed), requiring a stamp bound to `HEAD` and the exact reviewed diff before literal `gh pr create`.
+5. **Repo-local `pr-gate` hook** — `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, and `pr-gate-stamp.sh` wired into `.agents/hooks.json`, `.cursor/hooks.json`, and `.claude/settings.json` (one `PreToolUse` matcher `^(Bash|exec)$` covering Claude Code and Devin, which imports the same file through `read_config_from.claude`), requiring a stamp bound to `HEAD` and the exact reviewed diff before literal `gh pr create`.
 
 ### Optional (recommend based on detected stack)
 - **Self-harness (`verify-<app>`)** — invoke `pstack`'s `/create-verification-skill` so agents have a scripted way to drive the real app and capture Live-Surface Evidence.
