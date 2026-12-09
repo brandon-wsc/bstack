@@ -1,9 +1,28 @@
 #!/bin/bash
 set -u
 
-input=$(cat)
+# Read the payload with a shell builtin, never an external cat: a forged cat
+# earlier in the session PATH could otherwise substitute a benign payload
+# and let the real command through unseen.
+input=
+IFS= read -r -d '' input || true
 
-if ! command -v python3 >/dev/null 2>&1; then
+# The gate resolves its own git/python3/gh/bash from a fixed trusted
+# directory list, never from the invoking session's PATH: a forged git or
+# python3 earlier in PATH could otherwise redirect verification to a stub
+# checker or exit 0 past the gate. A missing pinned python3 denies.
+PR_GATE_TRUSTED_PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+trusted_python3=""
+trusted_ifs=$IFS
+IFS=:
+for trusted_dir in $PR_GATE_TRUSTED_PATH; do
+  if [ -x "${trusted_dir}/python3" ]; then
+    trusted_python3="${trusted_dir}/python3"
+    break
+  fi
+done
+IFS=$trusted_ifs
+if [ -z "$trusted_python3" ]; then
   case $input in
     *'"hookEventName"'*)
       printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
@@ -20,8 +39,15 @@ if ! command -v python3 >/dev/null 2>&1; then
   esac
   exit 0
 fi
+PATH="$PR_GATE_TRUSTED_PATH"
+export PATH
+# Never honor refs/replace while verifying: a replaced commit must not make
+# the stamp, the checker, or this hook read benign objects while push ships
+# the real ones.
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS
 
-python3 - "$input" <<'PY'
+"$trusted_python3" - "$input" <<'PY'
 import json
 import os
 import re
@@ -58,6 +84,7 @@ def is_git_retargeting_name(name):
             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE",
             "GIT_CONFIG", "GIT_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
             "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR",
+            "GIT_REPLACE_REF_BASE",
         }
         or name.startswith("GIT_CONFIG")
         or name.startswith("GIT_NAMESPACE_")
@@ -69,6 +96,7 @@ def scrubbed_git_env():
     for name in list(env):
         if is_git_retargeting_name(name) or name in {"GH_REPO", "GH_HOST"}:
             env.pop(name, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 
@@ -209,21 +237,24 @@ def has_expansion_syntax(token):
     return any(char in token for char in expansion_chars)
 
 
+command_starters = {";", "&&", "||", "|", "&", "(", ")", "if", "then", "elif", "else", "while", "until", "do", "!"}
+command_prefixes = {"sudo", "doas", "nice", "time", "exec", "nohup", "command", "builtin", "env", "stdbuf", "setsid"}
+assignment_token = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+inline_gh_config_assignment = re.compile(r"^(GH_CONFIG_DIR|XDG_CONFIG_HOME)=")
+
+
 def command_position_indices(tokens):
     positions = {0}
-    command_starters = {";", "&&", "||", "|", "&", "(", ")", "if", "then", "elif", "else", "while", "until", "do", "!"}
     for index, token in enumerate(tokens[:-1]):
         if token in command_starters:
             positions.add(index + 1)
-    assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-    command_prefixes = {"sudo", "doas", "nice", "time", "exec", "nohup", "command", "builtin", "env", "stdbuf", "setsid"}
     expanded = set()
     for position in positions:
-        while position < len(tokens) and assignment.match(tokens[position]):
+        while position < len(tokens) and assignment_token.match(tokens[position]):
             position += 1
         while position < len(tokens) and tokens[position].rsplit("/", 1)[-1] in command_prefixes:
             position += 1
-            while position < len(tokens) and assignment.match(tokens[position]):
+            while position < len(tokens) and assignment_token.match(tokens[position]):
                 position += 1
         expanded.add(position)
     return expanded
@@ -384,6 +415,9 @@ def creates_pr_api(tokens, index):
 
 
 def configured_gh_aliases():
+    """Return {alias words: expansion} from `gh alias list`, or None when gh
+    cannot be consulted at all — callers must treat None as "aliases cannot
+    be verified" and fail closed, not as "no aliases exist"."""
     try:
         result = subprocess.run(
             ["gh", "alias", "list"],
@@ -394,9 +428,9 @@ def configured_gh_aliases():
             timeout=2,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        return None
     if result.returncode != 0:
-        return {}
+        return None
     aliases = {}
     for line in result.stdout.decode(errors="replace").splitlines():
         if ":" not in line:
@@ -541,29 +575,28 @@ def heredoc_markers(line):
 
 def split_heredocs(command_text):
     output = []
-    unquoted_bodies = []
+    heredocs = []
     active = None
     for line in command_text.splitlines(keepends=True):
         if active:
-            delimiter, quoted, strip_tabs, body = active
+            delimiter, quoted, strip_tabs, marker_line, body = active
             end = line.rstrip("\r\n")
             if strip_tabs:
                 end = end.lstrip("\t")
             if end == delimiter:
-                if not quoted:
-                    unquoted_bodies.append("".join(body))
+                heredocs.append((marker_line, "".join(body), quoted))
                 active = None
-            elif not quoted:
+            else:
                 body.append(line)
             continue
         output.append(line)
         markers = heredoc_markers(line)
         if markers:
             delimiter, quoted, strip_tabs = markers[0]
-            active = (delimiter, quoted, strip_tabs, [])
-    if active and not active[1]:
-        unquoted_bodies.append("".join(active[3]))
-    return "".join(output), unquoted_bodies
+            active = (delimiter, quoted, strip_tabs, line, [])
+    if active:
+        heredocs.append((active[3], "".join(active[4]), active[1]))
+    return "".join(output), heredocs
 
 
 def command_substitution_bodies(text):
@@ -617,8 +650,23 @@ def contains_pr_creation(tokens, depth=0):
             return True
         if is_gh(token):
             segment = gh_command_segment(tokens, index)
+            if any(inline_gh_config_assignment.match(other) for other in tokens):
+                # An inline GH_CONFIG_DIR=/XDG_CONFIG_HOME= assignment anywhere
+                # in the command re-points gh's config and alias resolution
+                # somewhere the ambient alias consult never looked — whether
+                # it prefixes the gh invocation, rides an export/declare, or
+                # sits in an earlier segment of the same command string. There
+                # is no legitimate reason to redirect gh's config inline, so
+                # this is a creation form.
+                return True
             if "aliases" not in alias_cache:
-                alias_cache["aliases"] = configured_gh_aliases()
+                aliases = configured_gh_aliases()
+                alias_cache["aliases"] = aliases if aliases is not None else {}
+                alias_cache["aliases_available"] = aliases is not None
+            if not alias_cache["aliases_available"]:
+                # gh could not be consulted, so alias-based creation cannot
+                # be ruled out — fail closed on any gh use.
+                return True
             positional_words = gh_positional_words(segment)
             for alias, expansion in alias_cache["aliases"].items():
                 if tuple(positional_words[:len(alias)]) == alias and alias_expansion_creates_pr(expansion, alias_cache["aliases"]):
@@ -673,20 +721,91 @@ def contains_pr_creation(tokens, depth=0):
     return False
 
 
-scan_command, unquoted_heredoc_bodies = split_heredocs(command)
+heredoc_data_targets = {"cat", "tee"}
+
+
+def has_process_substitution(tokens):
+    return any(
+        token.endswith("(") and token[:-1] and set(token[:-1]) <= {">", "<"}
+        for token in tokens
+    )
+
+
+def heredoc_body_needs_scan(marker_line):
+    """Decide whether the heredoc body opened on marker_line must be scanned
+    as a script. cat/tee are data sinks only while the marker line ends
+    there; a pipe, background job, chained command, or process substitution
+    can hand their output to a program we cannot vouch for. Every other
+    target (interpreters, wrappers, unknown or dynamic command words) may
+    execute its body."""
+    try:
+        lexer = shlex.shlex(marker_line, posix=True, punctuation_chars="();<>|&`")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        line_tokens = list(lexer)
+    except ValueError:
+        return True
+    marker_index = None
+    for position, line_token in enumerate(line_tokens):
+        if line_token == "<<":
+            marker_index = position
+            break
+    if marker_index is None:
+        return True
+    position = 0
+    while position < marker_index and (
+        assignment_token.match(line_tokens[position])
+        or line_tokens[position].rsplit("/", 1)[-1] in command_prefixes
+    ):
+        position += 1
+    if position >= marker_index:
+        return True
+    target = line_tokens[position].rsplit("/", 1)[-1]
+    if target not in heredoc_data_targets:
+        return True
+    # A data sink is only proven data while its marker line ends there: a
+    # pipe, background job, or chained command can hand the body to an
+    # interpreter (`cat <<EOF | bash`, `cat <<EOF > x.sh; bash x.sh`), and
+    # process substitution `>(...)`/`<(...)` anywhere on the line does the
+    # same.
+    if has_process_substitution(line_tokens):
+        return True
+    return any(
+        token in {"|", "|&", ";", "&&", "||", "&"}
+        for token in line_tokens[marker_index:]
+    )
+
+
+def heredoc_body_creates_pr(body):
+    if contains_pr_creation(tokens_for(body), 1):
+        return True
+    # Interpreter bodies are not shell token streams (a quoted string stays a
+    # single token), so also watch for the literal creation words.
+    return re.search(r"\bpr\s+create\b|\bpr\s+new\b|createPullRequest", body) is not None
+
+
+scan_command, heredocs = split_heredocs(command)
 tokens = tokens_for(scan_command)
-heredoc_creation = any(
-    contains_pr_creation(tokens_for(substitution))
-    for body in unquoted_heredoc_bodies
-    for substitution in command_substitution_bodies(body)
-)
+heredoc_creation = False
+for marker_line, body, quoted in heredocs:
+    if heredoc_creation:
+        break
+    if not quoted and any(
+        contains_pr_creation(tokens_for(substitution))
+        for substitution in command_substitution_bodies(body)
+    ):
+        heredoc_creation = True
+        break
+    if heredoc_body_needs_scan(marker_line) and heredoc_body_creates_pr(body):
+        heredoc_creation = True
+        break
 
 if not contains_pr_creation(tokens) and not heredoc_creation:
     allow()
     raise SystemExit
 
 plain_literal = re.match(r"^gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
-sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+-u[ \t]+GIT_DIR[ \t]+-u[ \t]+GIT_WORK_TREE[ \t]+-u[ \t]+GH_CONFIG_DIR[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
+sanitized_literal = re.match(r"^env[ \t]+-u[ \t]+GH_REPO[ \t]+-u[ \t]+GH_HOST[ \t]+-u[ \t]+GIT_DIR[ \t]+-u[ \t]+GIT_WORK_TREE[ \t]+-u[ \t]+GH_CONFIG_DIR[ \t]+-u[ \t]+GIT_REPLACE_REF_BASE[ \t]+gh[ \t]+pr[ \t]+create(?:[ \t]|$)", command) is not None
 literal = plain_literal or sanitized_literal
 shell_control = {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "`"}
 has_command_substitution = re.search(r"\$\(|`", command) is not None
@@ -706,7 +825,7 @@ if not sanitized_literal and (os.environ.get("GH_REPO") or os.environ.get("GH_HO
 if sanitized_literal:
     git_retargeting_env = [
         name for name in git_retargeting_env
-        if name not in {"GIT_DIR", "GIT_WORK_TREE", "GH_CONFIG_DIR"}
+        if name not in {"GIT_DIR", "GIT_WORK_TREE", "GH_CONFIG_DIR", "GIT_REPLACE_REF_BASE"}
     ]
 if git_retargeting_env:
     deny("Blocked: unset git and gh configuration environment overrides before opening a pull request so the command cannot be retargeted outside this repository.")

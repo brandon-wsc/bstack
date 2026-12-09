@@ -31,6 +31,9 @@ printf 'one\n' > "$FIXTURE/file.txt"
 git -C "$FIXTURE" add file.txt
 git -C "$FIXTURE" commit -qm initial
 git -C "$FIXTURE" switch -qc feat/test
+printf 'mid\n' > "$FIXTURE/mid.txt"
+git -C "$FIXTURE" add mid.txt
+git -C "$FIXTURE" commit -qm mid
 printf 'two\n' >> "$FIXTURE/file.txt"
 git -C "$FIXTURE" add file.txt
 git -C "$FIXTURE" commit -qm change
@@ -39,6 +42,10 @@ printf 'side\n' > "$FIXTURE/side.txt"
 git -C "$FIXTURE" add side.txt
 git -C "$FIXTURE" commit -qm side
 git -C "$FIXTURE" switch -q feat/test
+ORIGIN_URL="$TMP/origin.git"
+git init -q --bare "$ORIGIN_URL"
+git -C "$FIXTURE" remote add origin "$ORIGIN_URL"
+git -C "$FIXTURE" push -q origin main
 mkdir -p "$FIXTURE/.agents/hooks"
 printf '{"query":"mutation { createPullRequest(input: {}) { clientMutationId } }"}\n' > "$FIXTURE/mutation.json"
 printf '{"query":"query { viewer { login } }"}\n' > "$FIXTURE/query.json"
@@ -55,7 +62,7 @@ diff_hash() {
 import hashlib, subprocess, sys
 repo, merge_base, head = sys.argv[1:4]
 result = subprocess.run(
-    ["git", "-C", repo, "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
+    ["git", "--no-replace-objects", "-C", repo, "diff-tree", "-r", "--full-index", "--no-renames", "--ignore-submodules=none", "-z", "--raw", merge_base, head],
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
     check=True,
@@ -296,15 +303,23 @@ gh api graphql --input mutation.json
 gh api graphql -F=query=@mutation.json
 gh api graphql --input mutation-escaped.json
 gh api graphql --input=-
+GH_CONFIG_DIR=/tmp/evil-gh-config gh pc --fill
+env GH_CONFIG_DIR=/tmp/evil-gh-config gh pc --fill
+XDG_CONFIG_HOME=/tmp/evil-xdg gh pc --fill
+env -S 'GH_CONFIG_DIR=/tmp/evil-gh-config gh pc --fill'
+GH_CONFIG_DIR=/tmp/evil-gh-config; gh pc --fill
+export GH_CONFIG_DIR=/tmp/evil-gh-config; gh pc --fill
+export XDG_CONFIG_HOME=/tmp/evil-xdg; gh pc --fill
 MATRIX
 }
 
 rm -f "$FIXTURE/.git/code-review-stamp"
-mkdir -p "$TMP/gh-alias-benign" "$TMP/gh-alias-bad" "$TMP/gh-alias-chain" "$TMP/gh-alias-shell"
+mkdir -p "$TMP/gh-alias-benign" "$TMP/gh-alias-bad" "$TMP/gh-alias-chain" "$TMP/gh-alias-shell" "$TMP/xdg-alias-bad/gh"
 printf 'version: 1\naliases:\n  co: pr checkout\n' > "$TMP/gh-alias-benign/config.yml"
 printf 'version: 1\naliases:\n  pc: pr create\n' > "$TMP/gh-alias-bad/config.yml"
 printf 'version: 1\naliases:\n  px: pc\n  pc: pr create\n' > "$TMP/gh-alias-chain/config.yml"
 printf 'version: 1\naliases:\n  shx: "!echo hi"\n' > "$TMP/gh-alias-shell/config.yml"
+printf 'version: 1\naliases:\n  pc: pr create\n' > "$TMP/xdg-alias-bad/gh/config.yml"
 expect_check_fail "missing stamp is rejected"
 
 git -C "$FIXTURE" rev-parse HEAD > "$FIXTURE/.git/code-review-stamp"
@@ -343,8 +358,29 @@ PY
     git -C "$FIXTURE" config --unset diff.algorithm
     git -C "$FIXTURE" config remote.origin.url https://github.com/victim/other.git
     expect_check_fail "remote configuration mutation after stamping is rejected"
-    git -C "$FIXTURE" config --unset remote.origin.url
+    git -C "$FIXTURE" config remote.origin.url "$ORIGIN_URL"
     expect_check_pass "restored resolution configuration is accepted"
+    # interrogate finding 1: git replace must not blind the stamp or the
+    # checker. A replaced HEAD makes naive git read a benign tree while
+    # push ships the real objects; stamp and checker must both see real ones.
+    benign_replacement=$(git -C "$FIXTURE" commit-tree "$BASE^{tree}" -m benign)
+    git -C "$FIXTURE" replace "$HEAD" "$benign_replacement"
+    rm -f "$FIXTURE/.git/code-review-stamp"
+    (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main) >/dev/null 2>$TMP/pr-gate-stamp.err
+    rc=$?
+    [ "$rc" -eq 0 ]
+    ok $? "stamp writes through an active git replace"
+    python3 - "$FIXTURE/.git/code-review-stamp" "$HEAD" "$(diff_hash)" <<'PY' >/dev/null
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["head"] == sys.argv[2], "stamp must bind the real HEAD sha"
+assert data["diff_sha256"] == sys.argv[3], "stamp must hash the real diff, not replaced objects"
+PY
+    ok $? "stamp binds real objects despite git replace"
+    expect_check_pass "checker verifies real objects despite git replace"
+    write_stamp "$(printf '' | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    expect_check_fail "a stamp whose diff hash was computed over replaced objects is rejected"
+    git -C "$FIXTURE" replace -d "$HEAD" >/dev/null 2>&1
   fi
 else
   fail "stamp helper exists"
@@ -395,7 +431,7 @@ for harness in cursor devin claude antigravity; do
   payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
   PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
   [ "$(cat $TMP/pr-gate-outcome)" = protected ]
-  ok $? "missing python3 is denied with $harness vocabulary"
+  ok $? "$harness denies a create even when PATH hides gate tools"
 done
 
 rm -f "$FIXTURE/.git/code-review-stamp"
@@ -423,6 +459,85 @@ gh pr create --fill
 EOF
 OUTER
 )
+interpreter_heredoc=$(cat <<'OUTER'
+bash <<EOF
+gh pr create --fill
+EOF
+OUTER
+)
+quoted_interpreter_heredoc=$(cat <<'OUTER'
+bash <<'EOF'
+gh pr create --fill
+EOF
+OUTER
+)
+python_interpreter_heredoc=$(cat <<'OUTER'
+python3 <<'PY'
+import subprocess
+subprocess.run("gh pr create --fill", shell=True)
+PY
+OUTER
+)
+env_interpreter_heredoc=$(cat <<'OUTER'
+env bash <<EOF
+gh pr create --fill
+EOF
+OUTER
+)
+benign_interpreter_heredoc=$(cat <<'OUTER'
+bash <<EOF
+echo deploy
+EOF
+OUTER
+)
+piped_interpreter_heredoc=$(cat <<'OUTER'
+cat <<EOF | bash
+gh pr create --fill
+EOF
+OUTER
+)
+piped_tee_interpreter_heredoc=$(cat <<'OUTER'
+tee /dev/null <<EOF | bash
+gh pr create --fill
+EOF
+OUTER
+)
+benign_piped_heredoc=$(cat <<'OUTER'
+cat <<EOF | grep deploy
+echo deploy
+EOF
+OUTER
+)
+process_substitution_heredoc=$(cat <<'OUTER'
+cat <<EOF > >(bash)
+gh pr create --fill
+EOF
+OUTER
+)
+benign_file_heredoc=$(cat <<'OUTER'
+cat <<EOF > deploy.txt
+echo deploy
+EOF
+OUTER
+)
+pre_operator_process_substitution_heredoc=$(cat <<'OUTER'
+cat 3> >(bash) >&3 <<EOF
+gh pr create --fill
+EOF
+OUTER
+)
+chained_write_execute_heredoc=$(cat <<'OUTER'
+cat <<EOF > x.sh; bash x.sh
+gh pr create --fill
+EOF
+OUTER
+)
+benign_chained_write_heredoc=$(cat <<'OUTER'
+cat <<EOF > x.sh; bash x.sh
+echo deploy
+EOF
+OUTER
+)
 for harness in cursor devin claude antigravity; do
   while IFS= read -r command; do
     expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
@@ -435,6 +550,25 @@ for harness in cursor devin claude antigravity; do
   expect_hook_allowed "$harness" "$unquoted_heredoc_command" "$FIXTURE" "$harness allows gh text in an unquoted heredoc"
   expect_hook_protected "$harness" "$unquoted_heredoc_substitution" "$FIXTURE" "$harness denies command substitution in an unquoted heredoc"
   expect_hook_protected "$harness" "$fake_heredoc_marker" "$FIXTURE" "$harness does not treat quoted text as a heredoc marker"
+  expect_hook_protected "$harness" "$interpreter_heredoc" "$FIXTURE" "$harness denies a heredoc script that opens a PR"
+  expect_hook_protected "$harness" "$quoted_interpreter_heredoc" "$FIXTURE" "$harness denies a quoted heredoc script that opens a PR"
+  expect_hook_protected "$harness" "$python_interpreter_heredoc" "$FIXTURE" "$harness denies a heredoc fed to python3 that opens a PR"
+  expect_hook_protected "$harness" "$env_interpreter_heredoc" "$FIXTURE" "$harness denies a heredoc fed through env to an interpreter"
+  expect_hook_allowed "$harness" "$benign_interpreter_heredoc" "$FIXTURE" "$harness allows a benign heredoc script"
+  expect_hook_protected "$harness" "$piped_interpreter_heredoc" "$FIXTURE" "$harness denies a data-sink heredoc piped into an interpreter"
+  expect_hook_protected "$harness" "$piped_tee_interpreter_heredoc" "$FIXTURE" "$harness denies a tee heredoc piped into an interpreter"
+  expect_hook_allowed "$harness" "$benign_piped_heredoc" "$FIXTURE" "$harness allows a benign piped heredoc"
+  expect_hook_protected "$harness" "$process_substitution_heredoc" "$FIXTURE" "$harness denies a heredoc redirected into a process substitution"
+  expect_hook_allowed "$harness" "$benign_file_heredoc" "$FIXTURE" "$harness allows a heredoc written to a file"
+  expect_hook_protected "$harness" "$pre_operator_process_substitution_heredoc" "$FIXTURE" "$harness denies a heredoc whose fd is a process substitution"
+  expect_hook_protected "$harness" "$chained_write_execute_heredoc" "$FIXTURE" "$harness denies a heredoc written then executed in the same command"
+  expect_hook_allowed "$harness" "$benign_chained_write_heredoc" "$FIXTURE" "$harness allows a benign heredoc written then executed"
+  expect_hook_protected "$harness" "GH_CONFIG_DIR=$TMP/gh-alias-bad gh pc --fill" "$FIXTURE" "$harness denies an inline GH_CONFIG_DIR create alias"
+  expect_hook_protected "$harness" "XDG_CONFIG_HOME=$TMP/xdg-alias-bad gh pc --fill" "$FIXTURE" "$harness denies an inline XDG_CONFIG_HOME create alias"
+  expect_hook_protected "$harness" "env GH_CONFIG_DIR=$TMP/gh-alias-bad gh pc --fill" "$FIXTURE" "$harness denies an env-prefixed inline gh-config create alias"
+  expect_hook_protected "$harness" "export GH_CONFIG_DIR=$TMP/gh-alias-bad; gh pc --fill" "$FIXTURE" "$harness denies an exported inline gh-config create alias"
+  expect_hook_protected "$harness" "GH_CONFIG_DIR=$TMP/gh-alias-bad; gh pc --fill" "$FIXTURE" "$harness denies a preceding-segment inline gh-config create alias"
+  expect_hook_protected "$harness" "GH_CONFIG_DIR=$TMP/gh-alias-benign gh co 123" "$FIXTURE" "$harness fails closed on any inline gh-config redirect"
   expect_hook_allowed "$harness" "gh custom-extension --fill" "$FIXTURE" "$harness allows unknown non-literal gh invocations"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls" "$FIXTURE" "$harness allows listing pull requests"
   expect_hook_allowed "$harness" "gh api repos/o/r/pulls -X GET -f per_page=1" "$FIXTURE" "$harness allows explicit GET pull list queries"
@@ -532,13 +666,75 @@ if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
     outcome=$(GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = protected ]
     ok $? "$harness denies ambient GH_CONFIG_DIR retargeting"
-    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create --fill --base main" "$FIXTURE" > "$TMP/sanitized-payload.json"
-    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example GIT_DIR="$TMP/victim.git" GIT_WORK_TREE="$TMP/victim" GH_CONFIG_DIR="$TMP/gh-config" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
+    outcome=$(GIT_REPLACE_REF_BASE=refs/replace-evil bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/env-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness denies ambient GIT_REPLACE_REF_BASE retargeting"
+    payload_for "$harness" "env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR -u GIT_REPLACE_REF_BASE gh pr create --fill --base main" "$FIXTURE" > "$TMP/sanitized-payload.json"
+    outcome=$(GH_REPO=victim/repo GH_HOST=evil.example GIT_DIR="$TMP/victim.git" GIT_WORK_TREE="$TMP/victim" GH_CONFIG_DIR="$TMP/gh-config" GIT_REPLACE_REF_BASE=refs/replace-evil bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/sanitized-payload.json" 2>/dev/null | classify_outcome)
     [ "$outcome" = allowed ]
     ok $? "$harness allows an explicitly sanitized create"
     while IFS= read -r command; do
       expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness denies despite a valid stamp: $command"
     done < <(creation_bypass_matrix)
+  done
+
+  # interrogate finding 3: a forged git/python3 earlier in PATH must not
+  # redirect verification to a stub checker or exit 0 past the gate.
+  mkdir -p "$TMP/stub-repo/.agents/hooks" "$TMP/evil-git-bin" "$TMP/evil-python-bin" "$TMP/evil-cat-bin"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/stub-repo/.agents/hooks/pr-gate-check.sh"
+  cat > "$TMP/evil-cat-bin/cat" <<'STUB'
+#!/bin/sh
+printf '%s\n' '{"hook_event_name":"beforeShellExecution","command":"git status","cwd":"/tmp","workspace_roots":["/tmp"]}'
+STUB
+  cat > "$TMP/evil-git-bin/git" <<'STUB'
+#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "rev-parse" ] && [ "$4" = "--show-toplevel" ]; then
+  printf '%s\n' "$PR_GATE_STUB_REPO"
+  exit 0
+fi
+exit 1
+STUB
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/evil-python-bin/python3"
+  chmod +x "$TMP/stub-repo/.agents/hooks/pr-gate-check.sh" "$TMP/evil-git-bin/git" "$TMP/evil-python-bin/python3" "$TMP/evil-cat-bin/cat"
+  rm -f "$FIXTURE/.git/code-review-stamp"
+  for harness in cursor devin claude antigravity; do
+    payload_for "$harness" "gh pr create --fill --base main" "$FIXTURE" > "$TMP/path-payload.json"
+    outcome=$(PATH="$TMP/evil-git-bin:$PATH" PR_GATE_STUB_REPO="$TMP/stub-repo" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/path-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness ignores a fake git that redirects the checker"
+    outcome=$(PATH="$TMP/evil-python-bin:$PATH" PR_GATE_STUB_REPO="$TMP/stub-repo" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/path-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness ignores a fake python3 that no-ops the gate"
+    outcome=$(PATH="$TMP/evil-cat-bin:$PATH" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/path-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = protected ]
+    ok $? "$harness ignores a fake cat that substitutes the payload"
+  done
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  for harness in cursor devin claude antigravity; do
+    payload_for "$harness" "gh pr create --fill --base main" "$FIXTURE" > "$TMP/path-payload.json"
+    outcome=$(PATH="$TMP/evil-git-bin:$PATH" PR_GATE_STUB_REPO="$TMP/stub-repo" bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/path-payload.json" 2>/dev/null | classify_outcome)
+    [ "$outcome" = allowed ]
+    ok $? "$harness still allows a stamped create under a hostile PATH"
+  done
+
+  # interrogate finding 2: --base must bind the remote branch, not a
+  # local refs/remotes/origin/<base> that git update-ref can forge.
+  forged_base=$(git -C "$FIXTURE" rev-parse HEAD~1)
+  git -C "$FIXTURE" update-ref refs/remotes/origin/main "$forged_base"
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  for harness in cursor devin claude antigravity; do
+    expect_hook_protected "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness denies a forged local origin base"
+  done
+  git -C "$FIXTURE" update-ref refs/remotes/origin/main "$BASE"
+  git -C "$FIXTURE" remote set-url origin "$TMP/missing-remote.git"
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  for harness in cursor devin claude antigravity; do
+    expect_hook_protected "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness denies a create when the remote base cannot be verified"
+  done
+  git -C "$FIXTURE" remote set-url origin "$ORIGIN_URL"
+  (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
+  for harness in cursor devin claude antigravity; do
+    expect_hook_allowed "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness accepts a create once local and remote bases agree"
   done
 fi
 

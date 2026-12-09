@@ -1,5 +1,9 @@
 #!/bin/bash
 set -u
+# Never honor refs/replace while verifying: a replaced commit must not make
+# this checker read benign objects while push ships the real ones.
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS
 
 fail() {
   echo "pr-gate: $1" >&2
@@ -66,6 +70,32 @@ if requested_base:
         fail(f"cannot resolve requested PR base '{requested_base}' in the reviewed worktree — re-run /bstack-code-review.")
     if resolved_base != data["base"]:
         fail(f"requested PR base '{requested_base}' does not resolve to the stamped base commit — re-run /bstack-code-review.")
+    # GitHub resolves the PR base against the remote branch, while
+    # resolved_base above came from local refs, which anyone can update-ref
+    # or leave stale. Bind the two, and fail closed when the remote cannot be
+    # consulted or disagrees with the local resolution.
+    base_ref_name = requested_base
+    if base_ref_name.startswith("origin/"):
+        base_ref_name = base_ref_name[len("origin/"):]
+    remote_ref = base_ref_name if base_ref_name.startswith("refs/") else f"refs/heads/{base_ref_name}"
+    try:
+        remote_probe = subprocess.run(
+            ["git", "ls-remote", "origin", remote_ref],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        remote_probe = None
+    remote_line = (
+        remote_probe.stdout.decode(errors="replace").split()
+        if remote_probe is not None and remote_probe.returncode == 0
+        else []
+    )
+    if not remote_line:
+        fail(f"cannot verify the PR base '{requested_base}' against the 'origin' remote — fetch and re-run /bstack-code-review.")
+    if remote_line[0] != resolved_base:
+        fail(f"requested PR base '{requested_base}' resolves to {resolved_base} locally but to {remote_line[0]} on the 'origin' remote — fetch and re-run /bstack-code-review.")
 
 
 def canonical_diff_digest(raw):
