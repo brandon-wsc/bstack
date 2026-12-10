@@ -41,7 +41,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
    - `docs/adr/.gitkeep` (only write an initial ADR after the user explicitly approves it)
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
    - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, and `gitleaks`, plus any selected optional stack jobs) and `.github/workflows/review-receipt.yml` (trusted `pull_request_target` receipt check)
-   - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.devin/hooks.v1.json`, `.cursor/hooks.json`)
+   - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.cursor/hooks.json`, `.claude/settings.json`)
 
 ## 3. Verify locally and make the initial commit
 

@@ -8,6 +8,9 @@ if ! command -v python3 >/dev/null 2>&1; then
     *'"hookEventName"'*)
       printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
       ;;
+    *'"tool_name"'*)
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"pr-gate: python3 is required and missing."}}'
+      ;;
     *'"tool_input"'*)
       printf '%s\n' '{"decision":"block","reason":"pr-gate: python3 is required and missing."}'
       ;;
@@ -35,6 +38,8 @@ def internal_error_hook(exc_type, exc_value, exc_traceback):
     message = "pr-gate: internal hook error — denying the command."
     if harness == "devin":
         print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "claude":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": message}}))
     elif harness == "antigravity":
         print(json.dumps({"decision": "deny", "reason": message}))
     else:
@@ -110,8 +115,15 @@ tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict)
 tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
 args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
+tool_name = text(payload.get("tool_name"))
 if tool_call or hook_event:
     harness = "antigravity"
+elif tool_name == "Bash":
+    harness = "claude"
+elif tool_name and tool_name != "exec":
+    # Claude Code fires a Bash-matcher hook on other shell-bearing tools
+    # (Monitor) where the hook verdict has no effect — nothing to gate.
+    raise SystemExit
 elif tool_input or snake_event == "PreToolUse":
     harness = "devin"
 else:
@@ -122,6 +134,11 @@ if harness == "antigravity":
         raise SystemExit
     raw_command = args.get("CommandLine")
     cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspacePaths"))
+elif harness == "claude":
+    if snake_event and snake_event != "PreToolUse":
+        raise SystemExit
+    raw_command = tool_input.get("command")
+    cwd = first_text(payload.get("cwd"))
 elif harness == "devin":
     if snake_event and snake_event != "PreToolUse":
         raise SystemExit
@@ -148,7 +165,7 @@ cwd = cwd or os.getcwd()
 def allow():
     if harness == "cursor":
         print("{}")
-    elif harness == "devin":
+    elif harness in {"devin", "claude"}:
         pass
     else:
         print(json.dumps({"decision": "allow"}))
@@ -159,6 +176,14 @@ def deny(message):
         print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
     elif harness == "devin":
         print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "claude":
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": message,
+            }
+        }))
     else:
         print(json.dumps({"decision": "deny", "reason": message}))
 

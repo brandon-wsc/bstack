@@ -6,7 +6,7 @@ Write these files into the target repository and `chmod +x .agents/hooks/pr-gate
 
 Validates a possible pull-request creation directly at hook time. Only a single literal `gh pr create` command with an explicit `--base`, or the explicit `env -u GH_REPO -u GH_HOST -u GIT_DIR -u GIT_WORK_TREE -u GH_CONFIG_DIR gh pr create` sanitized form with an explicit `--base`, can pass, and only when `pr-gate-check.sh` accepts the v2 stamp in the payload worktree. Literal means no shell parameter, brace, tilde, glob, or command expansion; write variable bodies to a file and pass `--body-file` instead. Dynamic argv producers that visibly lead to `pr create`, shell/API creation forms, configured aliases whose exact expansion creates a pull request or runs arbitrary shell, and unreadable or non-regular GraphQL input references are denied even with a valid stamp. Unknown `gh` subcommands and extensions are otherwise left to normal `gh` behavior because the hook is an orchestration guardrail, not a sandbox. Missing `python3` and unparseable input deny. Non-creation commands receive the harness-native no-opinion response.
 
-Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`.
+Harness inference follows the payload shape. Cursor `beforeShellExecution` returns `{}` for no opinion, or `permission` `deny` with `user_message` and `agent_message`. Devin `PreToolUse` returns empty stdout for no opinion, or `decision` `block` with `reason`. Claude Code `PreToolUse` on `Bash` answers `hookSpecificOutput` with `permissionDecision` `deny` and `permissionDecisionReason`, or empty stdout for no opinion; a payload whose `tool_name` is neither `Bash` nor `exec` (Claude Code fires the `Bash` matcher on Monitor commands) exits silently, and `tool_name` `exec` keeps the Devin shape. Antigravity `PreToolUse` answers `decision` `allow`/`deny` with `reason`, where `allow` delegates to the next hook or default policy. The worktree comes from the payload: Cursor `cwd` then `workspace_roots[0]`, Antigravity `cwd` then `workspacePaths[0]`, Devin `tool_input.workdir`, `tool_input.cwd`, top-level `cwd`, then `DEVIN_PROJECT_DIR`, Claude Code top-level `cwd` (it follows the session's working directory).
 
 ```bash
 #!/bin/bash
@@ -18,6 +18,9 @@ if ! command -v python3 >/dev/null 2>&1; then
   case $input in
     *'"hookEventName"'*)
       printf '%s\n' '{"decision":"deny","reason":"pr-gate: python3 is required and missing."}'
+      ;;
+    *'"tool_name"'*)
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"pr-gate: python3 is required and missing."}}'
       ;;
     *'"tool_input"'*)
       printf '%s\n' '{"decision":"block","reason":"pr-gate: python3 is required and missing."}'
@@ -46,6 +49,8 @@ def internal_error_hook(exc_type, exc_value, exc_traceback):
     message = "pr-gate: internal hook error — denying the command."
     if harness == "devin":
         print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "claude":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": message}}))
     elif harness == "antigravity":
         print(json.dumps({"decision": "deny", "reason": message}))
     else:
@@ -121,8 +126,15 @@ tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict)
 tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
 args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
+tool_name = text(payload.get("tool_name"))
 if tool_call or hook_event:
     harness = "antigravity"
+elif tool_name == "Bash":
+    harness = "claude"
+elif tool_name and tool_name != "exec":
+    # Claude Code fires a Bash-matcher hook on other shell-bearing tools
+    # (Monitor) where the hook verdict has no effect — nothing to gate.
+    raise SystemExit
 elif tool_input or snake_event == "PreToolUse":
     harness = "devin"
 else:
@@ -133,6 +145,11 @@ if harness == "antigravity":
         raise SystemExit
     raw_command = args.get("CommandLine")
     cwd = first_text(payload.get("cwd")) or first_item(payload.get("workspacePaths"))
+elif harness == "claude":
+    if snake_event and snake_event != "PreToolUse":
+        raise SystemExit
+    raw_command = tool_input.get("command")
+    cwd = first_text(payload.get("cwd"))
 elif harness == "devin":
     if snake_event and snake_event != "PreToolUse":
         raise SystemExit
@@ -159,7 +176,7 @@ cwd = cwd or os.getcwd()
 def allow():
     if harness == "cursor":
         print("{}")
-    elif harness == "devin":
+    elif harness in {"devin", "claude"}:
         pass
     else:
         print(json.dumps({"decision": "allow"}))
@@ -170,6 +187,14 @@ def deny(message):
         print(json.dumps({"permission": "deny", "user_message": message, "agent_message": message}))
     elif harness == "devin":
         print(json.dumps({"decision": "block", "reason": message}))
+    elif harness == "claude":
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": message,
+            }
+        }))
     else:
         print(json.dumps({"decision": "deny", "reason": message}))
 
@@ -1120,25 +1145,6 @@ printf 'bstack-review-receipt: v2 head=%s base=%s merge_base=%s diff_sha256=%s\n
 }
 ```
 
-### `.devin/hooks.v1.json` (Devin)
-
-```json
-{
-  "PreToolUse": [
-    {
-      "matcher": "exec",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "root=${DEVIN_PROJECT_DIR:-.}; if [ -x \"$root/.agents/hooks/pr-gate.sh\" ]; then \"$root/.agents/hooks/pr-gate.sh\"; else printf '%s\\n' '{\"decision\":\"block\",\"reason\":\"pr-gate: hook script is missing or not executable.\"}'; fi",
-          "timeout": 10
-        }
-      ]
-    }
-  ]
-}
-```
-
 ### `.cursor/hooks.json` (Cursor)
 
 ```json
@@ -1154,3 +1160,30 @@ printf 'bstack-review-receipt: v2 head=%s base=%s merge_base=%s diff_sha256=%s\n
   }
 }
 ```
+
+### `.claude/settings.json` (Claude Code, and Devin via read_config_from.claude)
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|exec)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": ["${CLAUDE_PROJECT_DIR}/.agents/hooks/pr-gate.sh"],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The matcher covers Claude Code's `Bash` tool and Devin's `exec` tool in one wiring. Devin CLI imports this file natively (`read_config_from.claude`, default on since v2026.3.20-2, docs.devin.ai/cli/reference/configuration/read-config-from), which is why the standalone `.devin/hooks.v1.json` wiring is gone: one file serves both harnesses, and a payload with `tool_name` `exec` or no `tool_name` keeps the Devin output shape in `pr-gate.sh`.
+
+The handler uses the exec form (`command` plus `args`) because Claude Code runs hooks from the session's current directory, which follows `cd`; `${CLAUDE_PROJECT_DIR}` stays pinned to the project root so the script always resolves. `onFailure: "block"` fails closed when the script is missing, crashes, times out, or prints unparseable output — without it a failed hook lets the command through. A `Bash` matcher also fires on shell commands Claude Code starts through the Monitor tool; the script passes those payloads through untouched, so Monitor-issued commands escape the local gate and rely on the remote `review-receipt` check.

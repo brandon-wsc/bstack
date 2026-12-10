@@ -166,6 +166,8 @@ import json, sys
 harness, command, cwd = sys.argv[1:4]
 if harness == "cursor":
     payload = {"hook_event_name": "beforeShellExecution", "command": command, "cwd": cwd, "workspace_roots": [cwd]}
+elif harness == "claude":
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command, "description": "hook test"}, "cwd": cwd, "session_id": "pr-gate-test"}
 elif harness == "devin":
     payload = {"hook_event_name": "PreToolUse", "tool_input": {"command": command, "workdir": cwd}, "cwd": cwd}
 else:
@@ -187,14 +189,15 @@ except Exception:
     raise SystemExit
 decision = str(data.get("decision", "")).lower()
 permission = str(data.get("permission", "")).lower()
-if decision in {"block", "deny"} or permission == "deny":
+specific = data.get("hookSpecificOutput") or {}
+permission_decision = str(specific.get("permissionDecision", "")).lower()
+if decision in {"block", "deny"} or permission == "deny" or permission_decision == "deny":
     print("protected")
     raise SystemExit
 if not data:
     print("allowed")
     raise SystemExit
 rewritten = ""
-specific = data.get("hookSpecificOutput") or {}
 rewritten += str((specific.get("updatedInput") or {}).get("command", ""))
 rewritten += str((data.get("overwrite") or {}).get("CommandLine", ""))
 if "pr-gate-check.sh" in rewritten:
@@ -358,7 +361,7 @@ printf 'not json' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.er
 [ "$(cat $TMP/pr-gate-outcome)" = protected ]
 ok $? "malformed hook input is denied"
 
-for harness in cursor devin antigravity; do
+for harness in cursor devin claude antigravity; do
   python3 - "$harness" <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
 import json, sys
 harness = sys.argv[1]
@@ -366,6 +369,8 @@ if harness == "cursor":
     payload = {"hook_event_name": "beforeShellExecution", "cwd": "/tmp", "workspace_roots": ["/tmp"]}
 elif harness == "devin":
     payload = {"hook_event_name": "PreToolUse", "tool_input": {"workdir": "/tmp"}, "cwd": "/tmp"}
+elif harness == "claude":
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"description": "x"}, "cwd": "/tmp"}
 else:
     payload = {"hookEventName": "PreToolUse", "cwd": "/tmp", "toolCall": {"name": "run_command", "args": {}}}
 print(json.dumps(payload), end="")
@@ -386,7 +391,7 @@ for tool in cat git; do
   tool_path=$(command -v "$tool")
   ln -s "$tool_path" "$TMP/no-python-bin/$tool"
 done
-for harness in cursor devin antigravity; do
+for harness in cursor devin claude antigravity; do
   payload_for "$harness" "gh pr create --fill" "$FIXTURE" > "$TMP/payload.json"
   PATH="$TMP/no-python-bin" /bin/bash "$ROOT/.agents/hooks/pr-gate.sh" < "$TMP/payload.json" 2>$TMP/pr-gate-hook.err | classify_outcome >$TMP/pr-gate-outcome
   [ "$(cat $TMP/pr-gate-outcome)" = protected ]
@@ -418,7 +423,7 @@ gh pr create --fill
 EOF
 OUTER
 )
-for harness in cursor devin antigravity; do
+for harness in cursor devin claude antigravity; do
   while IFS= read -r command; do
     expect_hook_protected "$harness" "$command" "$FIXTURE" "$harness intercepts: $command"
   done < <({ printf '%s\n' 'gh pr create --fill'; creation_bypass_matrix; })
@@ -464,6 +469,42 @@ payload_for devin "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh
 [ ! -s "$TMP/devin-allow.out" ]
 ok $? "devin non-PR commands receive no approval decision"
 
+payload_for claude "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/claude-allow.out"
+[ ! -s "$TMP/claude-allow.out" ]
+ok $? "claude non-PR commands leave the permission flow untouched"
+
+payload_for claude "gh pr create --fill" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/claude-deny.json"
+python3 - "$TMP/claude-deny.json" <<'PY' >/dev/null
+import json, sys
+data = json.load(open(sys.argv[1]))
+specific = data["hookSpecificOutput"]
+assert specific["hookEventName"] == "PreToolUse"
+assert specific["permissionDecision"] == "deny"
+assert specific["permissionDecisionReason"]
+PY
+ok $? "claude denials use the hookSpecificOutput permission vocabulary"
+
+python3 - "$FIXTURE" <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/exec-deny.json"
+import json, sys
+cwd = sys.argv[1]
+print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "exec", "tool_input": {"command": "gh pr create --fill", "workdir": cwd}, "cwd": cwd}), end="")
+PY
+python3 - "$TMP/exec-deny.json" <<'PY' >/dev/null
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data.get("decision") == "block" and data.get("reason")
+assert "hookSpecificOutput" not in data
+PY
+ok $? "tool_name exec payloads keep the devin vocabulary and are denied"
+
+python3 - "$FIXTURE" <<'PY' | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/monitor-pass.out"
+import json, sys
+cwd = sys.argv[1]
+print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Monitor", "tool_input": {"command": "gh pr create --fill"}, "cwd": cwd}), end="")
+PY
+[ ! -s "$TMP/monitor-pass.out" ]
+ok $? "monitor payloads are passed through untouched"
+
 payload_for antigravity "git status" "$FIXTURE" | bash "$ROOT/.agents/hooks/pr-gate.sh" 2>/dev/null > "$TMP/antigravity-allow.json"
 python3 - "$TMP/antigravity-allow.json" <<'PY' >/dev/null
 import json, sys
@@ -473,7 +514,7 @@ ok $? "antigravity non-PR commands delegate to default policy"
 
 if [ -f "$FIXTURE/.agents/hooks/pr-gate-stamp.sh" ]; then
   (cd "$FIXTURE" && bash .agents/hooks/pr-gate-stamp.sh main >/dev/null) 2>/dev/null || true
-  for harness in cursor devin antigravity; do
+  for harness in cursor devin claude antigravity; do
     expect_hook_protected "$harness" "gh pr create --fill" "$FIXTURE" "$harness denies a create without an explicit base"
     expect_hook_allowed "$harness" "gh pr create --fill --base main" "$FIXTURE" "$harness accepts the stamped explicit base"
     expect_hook_protected "$harness" "gh pr create --fill --base side" "$FIXTURE" "$harness denies a mismatched explicit base"
@@ -522,12 +563,7 @@ fi
 python3 - "$ROOT" <<'PY' >/dev/null
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-devin = json.loads((root / ".devin/hooks.v1.json").read_text())
-assert "hooks" not in devin
-assert "PreToolUse" in devin
-devin_command = devin["PreToolUse"][0]["hooks"][0]["command"]
-assert "DEVIN_PROJECT_DIR" in devin_command
-assert '\"decision\":\"block\"' in devin_command
+assert not (root / ".devin/hooks.v1.json").exists(), ".devin/hooks.v1.json should be gone; Devin imports .claude/settings.json"
 cursor = json.loads((root / ".cursor/hooks.json").read_text())
 hook = cursor["hooks"]["beforeShellExecution"][0]
 assert hook.get("failClosed") is True
@@ -536,6 +572,14 @@ command = agents["pr-gate"]["PreToolUse"][0]["hooks"][0]["command"]
 assert ".agents/hooks/pr-gate.sh" in command
 assert "./hooks/pr-gate.sh" in command
 assert '\"decision\":\"deny\"' in command
+claude = json.loads((root / ".claude/settings.json").read_text())
+claude_entry = claude["hooks"]["PreToolUse"][0]
+assert claude_entry["matcher"] == "^(Bash|exec)$"
+claude_handler = claude_entry["hooks"][0]
+assert claude_handler["command"] == "bash"
+assert "${CLAUDE_PROJECT_DIR}/.agents/hooks/pr-gate.sh" in claude_handler["args"]
+assert claude_handler.get("onFailure") == "block"
+assert "async" not in claude_handler
 PY
 ok $? "harness wiring is loadable and fail-closed"
 
@@ -554,22 +598,29 @@ PY
     [ "$outcome" = allowed ]
     ok $? "antigravity wiring resolves from $(basename "$hook_cwd")"
   done
-  devin_command=$(python3 - "$ROOT" <<'PY'
+  claude_gate=$(python3 - "$ROOT" "$FIXTURE" <<'PY'
 import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-data = json.loads((root / ".devin/hooks.v1.json").read_text())
-print(data["PreToolUse"][0]["hooks"][0]["command"])
+root, fixture = pathlib.Path(sys.argv[1]), sys.argv[2]
+data = json.loads((root / ".claude/settings.json").read_text())
+print(data["hooks"]["PreToolUse"][0]["hooks"][0]["args"][0].replace("${CLAUDE_PROJECT_DIR}", fixture))
 PY
 )
-  payload_for devin "gh pr create --fill --base main" "$FIXTURE" > "$TMP/devin-payload.json"
+  [ -n "$claude_gate" ] && [ "$claude_gate" = "$FIXTURE/.agents/hooks/pr-gate.sh" ]
+  ok $? "claude wiring handler path resolves to the gate script"
+  payload_for claude "gh pr create --fill --base main" "$FIXTURE" > "$TMP/claude-payload.json"
+  for hook_cwd in "$FIXTURE" "$FIXTURE/.agents"; do
+    outcome=$( (cd "$hook_cwd" && bash "$claude_gate" < "$TMP/claude-payload.json" 2>/dev/null) | classify_outcome )
+    [ "$outcome" = allowed ]
+    ok $? "claude wiring resolves from $(basename "$hook_cwd")"
+  done
   mv "$FIXTURE/.agents/hooks/pr-gate.sh" "$FIXTURE/.agents/hooks/pr-gate.sh.off"
   outcome=$( (cd "$FIXTURE" && sh -c "$agents_command" < "$TMP/antigravity-payload.json" 2>/dev/null) | classify_outcome )
-  devin_outcome=$(DEVIN_PROJECT_DIR="$FIXTURE" sh -c "$devin_command" < "$TMP/devin-payload.json" 2>/dev/null | classify_outcome)
+  claude_missing_out=$( (cd "$FIXTURE" && bash "$claude_gate" < "$TMP/claude-payload.json" 2>/dev/null); rc=$?; printf '%s' "$rc" )
   mv "$FIXTURE/.agents/hooks/pr-gate.sh.off" "$FIXTURE/.agents/hooks/pr-gate.sh"
   [ "$outcome" = protected ]
   ok $? "antigravity wiring denies when hook script is missing"
-  [ "$devin_outcome" = protected ]
-  ok $? "devin wiring denies when hook script is missing"
+  [ "$claude_missing_out" != "0" ]
+  ok $? "claude wiring fails and is blocked by onFailure when hook script is missing"
 fi
 
 python3 - "$ROOT" <<'PY' >/dev/null

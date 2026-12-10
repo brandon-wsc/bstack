@@ -42,15 +42,28 @@ for name in ['pr-gate.sh', 'pr-gate-check.sh', 'pr-gate-stamp.sh', 'test-pr-gate
     check(os.access(path, os.X_OK), f'{name} is not executable')
 
 agents_template = json.loads(fenced_after(pr_gate_template, '### `.agents/hooks.json` (Antigravity)', 'json'))
-devin_template = json.loads(fenced_after(pr_gate_template, '### `.devin/hooks.v1.json` (Devin)', 'json'))
 cursor_template = json.loads(fenced_after(pr_gate_template, '### `.cursor/hooks.json` (Cursor)', 'json'))
 check(agents_template == json.loads(read('.agents/hooks.json')), 'Antigravity wiring template drifted')
-check(devin_template == json.loads(read('.devin/hooks.v1.json')), 'Devin wiring template drifted')
 check(cursor_template == json.loads(read('.cursor/hooks.json')), 'Cursor wiring template drifted')
 agents_command = agents_template['pr-gate']['PreToolUse'][0]['hooks'][0]['command']
 check('.agents/hooks/pr-gate.sh' in agents_command and './hooks/pr-gate.sh' in agents_command, 'Antigravity wiring is not cwd tolerant')
 check('pr-gate: hook script is missing or not executable.' in agents_command, 'Antigravity wiring does not deny when missing')
 check(cursor_template['hooks']['beforeShellExecution'][0].get('failClosed') is True, 'Cursor wiring is not failClosed')
+claude_template = json.loads(fenced_after(pr_gate_template, '### `.claude/settings.json`', 'json'))
+check(claude_template == json.loads(read('.claude/settings.json')), 'Claude Code wiring template drifted')
+claude_matcher = claude_template['hooks']['PreToolUse'][0]['matcher']
+check(claude_matcher == '^(Bash|exec)$', 'Claude Code wiring does not cover Bash and exec shell tools')
+claude_handler = claude_template['hooks']['PreToolUse'][0]['hooks'][0]
+check(claude_handler.get('command') == 'bash', 'Claude Code wiring does not invoke the gate through bash')
+check('${CLAUDE_PROJECT_DIR}/.agents/hooks/pr-gate.sh' in claude_handler.get('args', []), 'Claude Code wiring is not pinned to CLAUDE_PROJECT_DIR')
+check(claude_handler.get('onFailure') == 'block', 'Claude Code wiring is not fail-closed')
+check('async' not in claude_handler, 'Claude Code wiring must not run async (async hooks cannot block)')
+for skill_dir in sorted((root / 'skills').iterdir()):
+    if not skill_dir.is_dir():
+        continue
+    link = root / '.claude' / 'skills' / skill_dir.name
+    check(link.is_symlink() and os.readlink(link) == f'../../skills/{skill_dir.name}', f'{skill_dir.name} is not bridged into .claude/skills')
+check('.claude/settings.local.json' in read('.gitignore'), '.gitignore does not exclude the local Claude settings override')
 
 fine_tune = read('skills/fine-tune-bstack/SKILL.md')
 init_repo = read('skills/bstack-init-repo/SKILL.md')
@@ -58,6 +71,7 @@ for skill_name, text in [('fine-tune-bstack', fine_tune), ('bstack-init-repo', i
     check('test-pr-gate.sh' in text, f'{skill_name} does not install the pr-gate test reference')
     check('check-review-receipt.py' in text, f'{skill_name} does not install the receipt checker reference')
     check('byte-for-byte' in text, f'{skill_name} does not require byte-for-byte gate script copies')
+    check('.claude/settings.json' in text, f'{skill_name} does not install the Claude Code hook wiring')
 
 for label, path in [('repository CI', '.github/workflows/ci.yml'), ('CI template', 'skills/fine-tune-bstack/references/ci-and-templates.md')]:
     text = read(path)
@@ -88,7 +102,8 @@ check('Never auto-merge' in open_pr_skill or 'never auto-merge' in open_pr_skill
 
 readme = read('README.md')
 check('## Harness coverage' in readme, 'README does not document harness coverage')
-check('Claude Code' in readme and 'does not currently install a Claude-specific shell hook' in readme, 'README does not disclose missing Claude Code wiring')
+check('Claude Code' in readme and '.claude/settings.json' in readme, 'README does not document Claude Code wiring')
+check('does not currently install' not in readme, 'README still claims Claude Code wiring is missing')
 check('## License' in readme, 'README does not name the license')
 check((root / 'LICENSE').is_file() and 'MIT License' in read('LICENSE'), 'MIT LICENSE is missing')
 
