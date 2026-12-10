@@ -1,5 +1,9 @@
 #!/bin/bash
 set -u
+# Never honor refs/replace while stamping: a replaced commit must not make
+# the stamp bind benign objects while push ships the real ones.
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS
 
 base_ref=${1:-}
 if [ -z "$base_ref" ]; then
