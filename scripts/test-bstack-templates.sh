@@ -113,7 +113,7 @@ for label, text, required in policy_surfaces:
     check('minimum-release-age=10080' not in text, f'{label} still carries the old 7-day .npmrc cooldown')
     for token in required:
         check(token in text, f'{label} is missing {token!r}')
-for label, text in [('fine-tune-bstack skill', fine_tune), ('CI template', ci_template_text)]:
+for label, text in [('bstack skill', bstack_skill), ('fine-tune-bstack skill', fine_tune), ('CI template', ci_template_text)]:
     check('stricter' in text and 'owner approval' in text, f'{label} lacks the preserve-or-approve guard for existing cooldowns and bots')
 check('Preserve any stricter existing dependency cooldown' in fine_tune, 'fine-tune-bstack never-overwrite list omits dependency cooldowns and bots')
 

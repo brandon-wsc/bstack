@@ -189,7 +189,7 @@ jobs:
 
 ## `renovate.json` (optional dependency updater)
 
-Use this root file when the repository has the Renovate GitHub App installed. `config:best-practices` includes a 3-day `minimumReleaseAge` for npm packages, the dependency dashboard, and weekly lockfile maintenance. The `packageRules` block enforces the same 3-day `minimumReleaseAge` for npm, PyPI, and crates.io with `internalChecksFilter: "strict"`, so the template does not rely on the preset's scope alone. Set the matching package-manager cooldown in `pnpm-workspace.yaml` as well. `branchPrefix` keeps Renovate branches inside bstack's `chore/` prefix, `semanticCommits` gives PR titles Conventional Commit prefixes, and `automerge: false` preserves the never-auto-merge boundary.
+Use this root file when the repository has the Renovate GitHub App installed. `config:best-practices` includes a 3-day `minimumReleaseAge` for npm packages, the dependency dashboard, and weekly lockfile maintenance. The `packageRules` block enforces the same 3-day `minimumReleaseAge` for npm, PyPI, and crates.io with `internalChecksFilter: "strict"`, so the template does not rely on the preset's scope alone. Set the matching cooldown in package-manager config as well (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`, npm `min-release-age=3` in `.npmrc`, uv `exclude-newer = "3 days"` in `pyproject.toml`). `branchPrefix` keeps Renovate branches inside bstack's `chore/` prefix, `semanticCommits` gives PR titles Conventional Commit prefixes, and `automerge: false` preserves the never-auto-merge boundary.
 
 ```json
 {
