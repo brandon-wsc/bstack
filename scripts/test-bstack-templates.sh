@@ -90,17 +90,32 @@ check(renovate_template.get('automerge') is False, 'renovate template does not d
 check(any(rule.get('minimumReleaseAge') == '3 days' for rule in renovate_template.get('packageRules', [])), 'renovate template does not enforce the 3-day cooldown')
 
 bstack_skill = read('skills/bstack/SKILL.md')
-required_policy = ['minimumReleaseAge: 4320', 'min-release-age=3', 'exclude-newer = "3 days"', 'newest stable version', 'bstack-review-receipt', 'bstack-code-review', 'pr-gate-stamp.sh']
+required_policy = [
+    'minimumReleaseAge: 4320',
+    'min-release-age=3',
+    'exclude-newer = "3 days"',
+    'newest stable version',
+    'stale version pins',
+    'bypass the cooldown',
+    'bstack-review-receipt',
+    'bstack-code-review',
+    'pr-gate-stamp.sh',
+    'Never exempt bot PRs',
+    'merging stays with the owner',
+]
 policy_surfaces = [
     ('bstack skill', bstack_skill, required_policy),
     ('fine-tune-bstack skill', fine_tune, required_policy),
-    ('bstack-init-repo skill', init_repo, [token for token in required_policy if token != 'newest stable version']),
+    ('bstack-init-repo skill', init_repo, required_policy),
     ('CI template', ci_template_text, required_policy),
 ]
 for label, text, required in policy_surfaces:
     check('minimum-release-age=10080' not in text, f'{label} still carries the old 7-day .npmrc cooldown')
     for token in required:
         check(token in text, f'{label} is missing {token!r}')
+for label, text in [('fine-tune-bstack skill', fine_tune), ('CI template', ci_template_text)]:
+    check('stricter' in text and 'owner approval' in text, f'{label} lacks the preserve-or-approve guard for existing cooldowns and bots')
+check('Preserve any stricter existing dependency cooldown' in fine_tune, 'fine-tune-bstack never-overwrite list omits dependency cooldowns and bots')
 
 receipt_template = fenced_after(ci_template_text, '## `.github/workflows/review-receipt.yml` (trusted receipt check)', 'yaml')
 receipt_workflow = read('.github/workflows/review-receipt.yml')
