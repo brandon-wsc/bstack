@@ -189,7 +189,7 @@ jobs:
 
 ## `renovate.json` (optional dependency updater)
 
-Use this root file when the repository has the Renovate GitHub App installed. `config:best-practices` includes a 3-day `minimumReleaseAge` for npm packages, the dependency dashboard, and weekly lockfile maintenance. Set the matching package-manager cooldown in `pnpm-workspace.yaml` as well. `branchPrefix` keeps Renovate branches inside bstack's `chore/` prefix, `semanticCommits` keeps PR titles Conventional Commit compliant, and `automerge: false` preserves the never-auto-merge boundary.
+Use this root file when the repository has the Renovate GitHub App installed. `config:best-practices` includes a 3-day `minimumReleaseAge` for npm packages, the dependency dashboard, and weekly lockfile maintenance. The `packageRules` block enforces the same 3-day `minimumReleaseAge` for npm, PyPI, and crates.io with `internalChecksFilter: "strict"`, so the template does not rely on the preset's scope alone. Set the matching package-manager cooldown in `pnpm-workspace.yaml` as well. `branchPrefix` keeps Renovate branches inside bstack's `chore/` prefix, `semanticCommits` keeps PR titles Conventional Commit compliant, and `automerge: false` preserves the never-auto-merge boundary.
 
 ```json
 {
@@ -197,7 +197,14 @@ Use this root file when the repository has the Renovate GitHub App installed. `c
   "extends": ["config:best-practices"],
   "branchPrefix": "chore/",
   "semanticCommits": "enabled",
-  "automerge": false
+  "automerge": false,
+  "packageRules": [
+    {
+      "matchDatasources": ["npm", "pypi", "crate"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict"
+    }
+  ]
 }
 ```
 
@@ -205,7 +212,7 @@ A Renovate PR is not merge-ready until an agent checks out the bot branch, runs 
 
 ## Optional stack gates (wire when selected)
 
-- **Dependency cooldown and supply chain**: write the cooldown in package-manager config (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`; npm `min-release-age=3` in `.npmrc`; uv `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`) and use `pnpm install --frozen-lockfile` in CI. Never weaken the cooldown to get an install through. For automated updates, install the Renovate GitHub App and copy the `renovate.json` template above.
+- **Dependency cooldown and supply chain**: write the cooldown in package-manager config (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`; npm `min-release-age=3` in `.npmrc`; uv `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`) and use `pnpm install --frozen-lockfile` in CI. Prefer the newest stable version that has cleared the cooldown. Never weaken the cooldown to get an install through. For automated updates, install the Renovate GitHub App and copy the `renovate.json` template above.
 - **Contract-drift gate**: small script checking `git diff --name-only <base> <head>` — if any contract/API/schema/migration path changed without a `docs/adr/` or contract-doc touch, fail unless PR carries the `contract-exempt` label.
 - **Complexity / risk gate**:
   - TS/JS: ESLint `complexity: ["error", { max: 6, variant: "modified" }]` on `src/` + optional per-function CRAP script (`comp^2 * (1 - cov)^3 + comp <= 30`).

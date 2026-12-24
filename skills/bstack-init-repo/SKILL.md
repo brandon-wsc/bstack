@@ -44,7 +44,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
    - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, and `gitleaks`, plus any selected optional stack jobs) and `.github/workflows/review-receipt.yml` (trusted `pull_request_target` receipt check)
    - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.cursor/hooks.json`, `.claude/settings.json`)
-   - If the dependency updater gate was selected, write `renovate.json` at the repository root from [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md). Tell the user the Renovate GitHub App must be installed on the repository.
+   - If the dependency updater gate was selected, write `renovate.json` at the repository root from [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md). Tell the user the Renovate GitHub App must be installed on the repository. A bot PR is not merge-ready until an agent checks out the branch, runs `/bstack-code-review`, runs `.agents/hooks/pr-gate-stamp.sh <base>`, and adds the printed `bstack-review-receipt` line to the PR body.
 
 ## 3. Verify locally and make the initial commit
 

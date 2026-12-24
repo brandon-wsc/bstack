@@ -87,13 +87,20 @@ check('config:best-practices' in renovate_template.get('extends', []), 'renovate
 check(renovate_template.get('branchPrefix') == 'chore/', 'renovate template does not use chore/ branches')
 check(renovate_template.get('semanticCommits') == 'enabled', 'renovate template does not enable semantic commits')
 check(renovate_template.get('automerge') is False, 'renovate template does not disable automerge')
+check(any(rule.get('minimumReleaseAge') == '3 days' for rule in renovate_template.get('packageRules', [])), 'renovate template does not enforce the 3-day cooldown')
 
 bstack_skill = read('skills/bstack/SKILL.md')
-for label, text in [('bstack skill', bstack_skill), ('fine-tune-bstack skill', fine_tune), ('bstack-init-repo skill', init_repo), ('CI template', ci_template_text)]:
-    check('minimumReleaseAge: 4320' in text, f'{label} does not set the 3-day pnpm cooldown in pnpm-workspace.yaml')
+required_policy = ['minimumReleaseAge: 4320', 'min-release-age=3', 'exclude-newer = "3 days"', 'newest stable version', 'bstack-review-receipt', 'bstack-code-review', 'pr-gate-stamp.sh']
+policy_surfaces = [
+    ('bstack skill', bstack_skill, required_policy),
+    ('fine-tune-bstack skill', fine_tune, required_policy),
+    ('bstack-init-repo skill', init_repo, [token for token in required_policy if token != 'newest stable version']),
+    ('CI template', ci_template_text, required_policy),
+]
+for label, text, required in policy_surfaces:
     check('minimum-release-age=10080' not in text, f'{label} still carries the old 7-day .npmrc cooldown')
-for label, text in [('bstack skill', bstack_skill), ('fine-tune-bstack skill', fine_tune), ('CI template', ci_template_text)]:
-    check('bstack-review-receipt' in text and 'bstack-code-review' in text, f'{label} does not require the receipt handoff for bot PRs')
+    for token in required:
+        check(token in text, f'{label} is missing {token!r}')
 
 receipt_template = fenced_after(ci_template_text, '## `.github/workflows/review-receipt.yml` (trusted receipt check)', 'yaml')
 receipt_workflow = read('.github/workflows/review-receipt.yml')
