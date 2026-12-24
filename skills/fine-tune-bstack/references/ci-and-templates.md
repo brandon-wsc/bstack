@@ -187,9 +187,25 @@ jobs:
           python3 scripts/check-review-receipt.py --repo . --base "$BASE_SHA" --head "refs/remotes/pull/$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-body"
 ```
 
+## `renovate.json` (optional dependency updater)
+
+Use this root file when the repository has the Renovate GitHub App installed. `config:best-practices` includes a 3-day `minimumReleaseAge` for npm packages, the dependency dashboard, and weekly lockfile maintenance. Set the matching package-manager cooldown in `pnpm-workspace.yaml` as well. `branchPrefix` keeps Renovate branches inside bstack's `chore/` prefix, `semanticCommits` keeps PR titles Conventional Commit compliant, and `automerge: false` preserves the never-auto-merge boundary.
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices"],
+  "branchPrefix": "chore/",
+  "semanticCommits": "enabled",
+  "automerge": false
+}
+```
+
+A Renovate PR is not merge-ready until an agent checks out the bot branch, runs `/bstack-code-review`, runs `.agents/hooks/pr-gate-stamp.sh <base>`, and appends the printed `bstack-review-receipt` line to the PR body. Do not exempt bot PRs from the receipt check, and leave merging to the owner.
+
 ## Optional stack gates (wire when selected)
 
-- **pnpm supply chain**: create `.npmrc` with `minimum-release-age=10080` and use `pnpm install --frozen-lockfile` in CI.
+- **Dependency cooldown and supply chain**: write the cooldown in package-manager config (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`; npm `min-release-age=3` in `.npmrc`; uv `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`) and use `pnpm install --frozen-lockfile` in CI. Never weaken the cooldown to get an install through. For automated updates, install the Renovate GitHub App and copy the `renovate.json` template above.
 - **Contract-drift gate**: small script checking `git diff --name-only <base> <head>` — if any contract/API/schema/migration path changed without a `docs/adr/` or contract-doc touch, fail unless PR carries the `contract-exempt` label.
 - **Complexity / risk gate**:
   - TS/JS: ESLint `complexity: ["error", { max: 6, variant: "modified" }]` on `src/` + optional per-function CRAP script (`comp^2 * (1 - cov)^3 + comp <= 30`).

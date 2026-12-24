@@ -82,6 +82,19 @@ for label, path in [('repository CI', '.github/workflows/ci.yml'), ('CI template
         check('scripts/test-bstack-templates.sh' in text, 'repository CI does not check template propagation')
 
 ci_template_text = read('skills/fine-tune-bstack/references/ci-and-templates.md')
+renovate_template = json.loads(fenced_after(ci_template_text, '## `renovate.json` (optional dependency updater)', 'json'))
+check('config:best-practices' in renovate_template.get('extends', []), 'renovate template does not extend config:best-practices')
+check(renovate_template.get('branchPrefix') == 'chore/', 'renovate template does not use chore/ branches')
+check(renovate_template.get('semanticCommits') == 'enabled', 'renovate template does not enable semantic commits')
+check(renovate_template.get('automerge') is False, 'renovate template does not disable automerge')
+
+bstack_skill = read('skills/bstack/SKILL.md')
+for label, text in [('bstack skill', bstack_skill), ('fine-tune-bstack skill', fine_tune), ('bstack-init-repo skill', init_repo), ('CI template', ci_template_text)]:
+    check('minimumReleaseAge: 4320' in text, f'{label} does not set the 3-day pnpm cooldown in pnpm-workspace.yaml')
+    check('minimum-release-age=10080' not in text, f'{label} still carries the old 7-day .npmrc cooldown')
+for label, text in [('bstack skill', bstack_skill), ('fine-tune-bstack skill', fine_tune), ('CI template', ci_template_text)]:
+    check('bstack-review-receipt' in text and 'bstack-code-review' in text, f'{label} does not require the receipt handoff for bot PRs')
+
 receipt_template = fenced_after(ci_template_text, '## `.github/workflows/review-receipt.yml` (trusted receipt check)', 'yaml')
 receipt_workflow = read('.github/workflows/review-receipt.yml')
 check(receipt_template == receipt_workflow, 'review-receipt workflow template drifted')

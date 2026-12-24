@@ -24,7 +24,7 @@ Inspect the repository before proposing changes:
 - **Git & branching**: default branch (`main` vs `dev` → `main`), existing branch protection or release workflows.
 - **Stack**: language(s), package manager (`pnpm`, `uv`/`pip`, `cargo`, `go`, etc.), test runner, linter, typechecker.
 - **Existing AI / SSOT docs**: `AGENTS.md`, `CONTEXT.md`, `docs/adr/`, `docs/PRD.md`, `docs/TESTING.md`, `.agents/skills/` (check for existing `verify-*` skill).
-- **Existing gates**: `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.agents/hooks/pr-gate.sh`, `.npmrc` (`minimum-release-age`).
+- **Existing gates**: `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.agents/hooks/pr-gate.sh`, package-manager cooldown config (`pnpm-workspace.yaml` `minimumReleaseAge`, `.npmrc` `min-release-age`, `pyproject.toml` `exclude-newer`), and updater config (`renovate.json`, `.github/dependabot.yml`).
 
 Summarize what already exists vs what is missing in a short table.
 
@@ -44,7 +44,8 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 - **Contract-drift gate** — CI check failing PRs that modify core API/schema/migration paths without updating `docs/adr/` or contract docs (`contract-exempt` label opts out).
 - **Complexity / risk gate** — **TS/JS**: ESLint modified complexity ceiling + per-function CRAP gate (no blanket 80% coverage); **Python/multi-tier**: path-tiered coverage floors (`utils ≥85%`, `API ≥70%`, omit thin pages/UI).
 - **Mechanical boundary lint** — custom ESLint rule, Semgrep rule, or import boundary script encoding the repo's Hard Boundaries.
-- **Supply-chain hardening** — `.npmrc` `minimum-release-age=10080` (pnpm 7-day cooldown), `--frozen-lockfile` / `--require-hashes`.
+- **Supply-chain hardening** — 3-day release cooldown in package-manager config (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`, npm `min-release-age=3` in `.npmrc`, uv `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`), plus `--frozen-lockfile` / `--require-hashes`. Never weaken the cooldown to get an install through.
+- **Dependency updater (`renovate.json`)** — write the root template from `references/ci-and-templates.md` and note that the Renovate GitHub App must be installed. Its `chore/` branches, semantic titles, and `automerge: false` fit bstack conventions; bot PRs still need `/bstack-code-review` and a `bstack-review-receipt` line in the PR body before merge.
 - **Advisory LLM `audit-gate`** — non-blocking PR workflow flagging swallowed errors (`catch`/`except` handlers).
 
 ## 3. Apply on an additive branch
@@ -56,6 +57,7 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
    - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks; add or update `review-receipt.yml` as a separate trusted workflow.
    - Make `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, `pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, and `scripts/check-review-receipt.py` executable (`chmod +x`).
 4. If the user opted into the self-harness and no `verify-*` skill exists, run `pstack`'s `/create-verification-skill`.
+5. If the dependency updater gate was selected, write `renovate.json` at the repository root from the template.
 
 ## 4. Verify and hand back
 

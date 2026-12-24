@@ -24,7 +24,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
 1. **Repo name & local path** (e.g. `~/Projects/<name>`).
 2. **GitHub visibility**: `public` or `private` (or local-only for now).
 3. **Primary stack**: TS/JS (`pnpm`), Python (`uv`/`pip`), Go, Rust, or generic.
-4. **Optional gates** to include now vs defer to `/fine-tune-bstack` later (contract-drift, CRAP/complexity or path-tiered coverage, boundary lint, advisory `audit-gate`).
+4. **Optional gates** to include now vs defer to `/fine-tune-bstack` later (dependency updater, contract-drift, CRAP/complexity or path-tiered coverage, boundary lint, advisory `audit-gate`).
 
 ## 2. Scaffold locally on `main`
 
@@ -34,7 +34,9 @@ Ask only what the user has not already stated (never guess visibility for a new 
    ```
 2. Write stack hygiene files:
    - Appropriate `.gitignore` for the selected stack.
-   - If using `pnpm`, create `.npmrc` with `minimum-release-age=10080` (7-day release cooldown).
+   - If using `pnpm`, create `pnpm-workspace.yaml` with `minimumReleaseAge: 4320` (3-day release cooldown, in minutes).
+   - If using `npm`, create `.npmrc` with `min-release-age=3` (3-day release cooldown, in days).
+   - If using `uv`, add `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`.
 3. Load [`../fine-tune-bstack/references/pr-gate.md`](../fine-tune-bstack/references/pr-gate.md) and [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md), copy [`../fine-tune-bstack/references/test-pr-gate.sh`](../fine-tune-bstack/references/test-pr-gate.sh) and [`../fine-tune-bstack/references/check-review-receipt.py`](../fine-tune-bstack/references/check-review-receipt.py) byte-for-byte into `scripts/`, and write the Core structural gates:
    - `AGENTS.md` (SSOT map + Hard Boundaries + quick commands)
    - `CONTEXT.md` (empty glossary header ready for domain modeling)
@@ -42,6 +44,7 @@ Ask only what the user has not already stated (never guess visibility for a new 
    - `.github/pull_request_template.md` (`poteto-mode` briefing + `ADR:` / `Breaking:`)
    - `.github/workflows/ci.yml` (`conventions`, `pr_gate`, and `gitleaks`, plus any selected optional stack jobs) and `.github/workflows/review-receipt.yml` (trusted `pull_request_target` receipt check)
    - `.agents/hooks/pr-gate.sh`, `.agents/hooks/pr-gate-check.sh`, `.agents/hooks/pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, `scripts/check-review-receipt.py` (`chmod +x`), and harness wiring (`.agents/hooks.json`, `.cursor/hooks.json`, `.claude/settings.json`)
+   - If the dependency updater gate was selected, write `renovate.json` at the repository root from [`../fine-tune-bstack/references/ci-and-templates.md`](../fine-tune-bstack/references/ci-and-templates.md). Tell the user the Renovate GitHub App must be installed on the repository.
 
 ## 3. Verify locally and make the initial commit
 
