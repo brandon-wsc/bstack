@@ -50,8 +50,12 @@ Always read the target repo's root `AGENTS.md` (and any nested `AGENTS.md` along
 - Follow `poteto-mode`'s squash-merge workflow and briefing PR body (`## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`, dropping empty sections), plus:
   - **PR title**: Conventional Commits `type(scope): summary`, ≤72 chars, **ASCII-only** (put CJK/emoji in the body).
   - **Footer**: `ADR: <link or N/A>` and `Breaking: <yes/no>`.
-- Follow `poteto-mode`'s stop-after-URL rule: post the PR URL and stop; run `babysit` only when the user asks.
-- **Hard ban on auto-merge**: never run `Autopilot-full` or merge a PR automatically. Merging is the owner's job unless the user explicitly asks to merge a specific PR in that turn.
+- **Default post-PR `babysit` (`drive` mode)**: after `gh pr create` succeeds, do not stop at the URL. Immediately watch CI (`gh pr checks <pr> --watch` in background), check mergeability and review threads, and fix real failures following `/bstack-open-pr` step 5 (whenever `HEAD` changes: commit, push, re-run `/bstack-code-review` and `.agents/hooks/pr-gate-stamp.sh <base>` when the repo uses `pr-gate`, and update the PR body with the fresh `bstack-review-receipt`). Repeat until all checks are green and mergeable, then hand back to the owner to merge.
+- **Autopilot routing**:
+  - Bare `autopilot` on an open PR → `babysit` (`drive` mode) to green and merge-ready.
+  - `autopilot` on a multi-PR queue or stack → `Autopilot-stack` (stop at verified/green, never merge).
+  - Antigravity native tool equivalents for `pstack` playbooks: `run_subagent` → `invoke_subagent`, heartbeat/`/loop` → `schedule`, PR polling → background `gh pr checks <pr> --watch`.
+- **Hard ban on auto-merge**: never run `Autopilot-full` or `gh pr merge` automatically. Merging is the owner's job unless the user explicitly asks to merge a specific PR in that turn.
 
 ### Verification & testing
 - Reject repo-wide coverage percentage floors (no blanket 80%). Prefer per-function risk/complexity gates (CRAP / cyclomatic complexity) or path-tiered coverage floors.
