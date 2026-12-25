@@ -1,11 +1,11 @@
 ---
 name: bstack-open-pr
-description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp the reviewed HEAD and diff, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Posts the URL and stops; never auto-merges."
+description: "Open a PR following bstack conventions: confirm Conventional Branch off latest base, run /bstack-code-review to stamp the reviewed HEAD and diff, push, and create the PR with an ASCII-only Conventional Commit title, poteto-mode briefing body, and ADR/Breaking footer. Babysits CI and review threads in drive mode until green and merge-ready; never auto-merges."
 ---
 
 # bstack open PR
 
-Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (diff-bound `code-review-stamp`), creates the PR, posts the URL, and stops.
+Walks the pre-PR sequence, satisfies any repo-local `pr-gate` hook (diff-bound `code-review-stamp`), creates the PR, and babysits CI and review threads in `drive` mode until green and merge-ready.
 
 ## Sequence
 
@@ -67,11 +67,14 @@ Breaking: <yes/no>
 
 If the repo's `AGENTS.md` defines a different PR template or merge policy, follow the repo's rule.
 
-### 5. Post URL and stop
+### 5. Babysit PR to green and merge-ready
 
-Post the PR URL and stop.
-- **Do not auto-babysit** after creating the PR; run `pstack`'s `babysit` playbook only when the user asks.
-- **Never auto-merge.** Merging is always the owner's job.
+After `gh pr create` succeeds, do not stop at the URL. Immediately run post-PR `babysit` (`drive` mode):
+- Watch CI in the background (`gh pr checks <pr> --watch`) instead of blocking on manual polling loops.
+- Check mergeability and review threads, and triage automated review comments on their merits.
+- Fix real CI or review failures, commit, push, re-stamp with `.agents/hooks/pr-gate-stamp.sh <base>` whenever `HEAD` changed, and update the PR body (including the fresh `bstack-review-receipt` line) before watching the new CI run.
+- Repeat until all checks are green and the PR is mergeable, then stop and hand back the PR URL to the owner.
+- **Never auto-merge.** Never run `Autopilot-full` or `gh pr merge`; merging is always the owner's job.
 
 ## When `pr-gate` blocks `gh pr create`
 
