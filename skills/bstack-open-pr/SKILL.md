@@ -72,7 +72,7 @@ If the repo's `AGENTS.md` defines a different PR template or merge policy, follo
 After `gh pr create` succeeds, do not stop at the URL. Immediately run post-PR `babysit` (`drive` mode):
 - Watch CI in the background (`gh pr checks <pr> --watch`) instead of blocking on manual polling loops.
 - Check mergeability and review threads, and triage automated review comments on their merits.
-- Fix real CI or review failures, commit, push, re-stamp with `.agents/hooks/pr-gate-stamp.sh <base>` whenever `HEAD` changed, and update the PR body (including the fresh `bstack-review-receipt` line) before watching the new CI run.
+- Fix real CI or review failures; whenever `HEAD` changes, commit, push, re-run `/bstack-code-review` and `.agents/hooks/pr-gate-stamp.sh <base>` (when the repo uses `pr-gate`), and update the PR body (including the fresh `bstack-review-receipt` line) before watching the new CI run.
 - Repeat until all checks are green and the PR is mergeable, then stop and hand back the PR URL to the owner.
 - **Never auto-merge.** Never run `Autopilot-full` or `gh pr merge`; merging is always the owner's job.
 
