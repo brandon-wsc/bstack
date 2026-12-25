@@ -24,7 +24,7 @@ Inspect the repository before proposing changes:
 - **Git & branching**: default branch (`main` vs `dev` → `main`), existing branch protection or release workflows.
 - **Stack**: language(s), package manager (`pnpm`, `uv`/`pip`, `cargo`, `go`, etc.), test runner, linter, typechecker.
 - **Existing AI / SSOT docs**: `AGENTS.md`, `CONTEXT.md`, `docs/adr/`, `docs/PRD.md`, `docs/TESTING.md`, `.agents/skills/` (check for existing `verify-*` skill).
-- **Existing gates**: `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.agents/hooks/pr-gate.sh`, `.npmrc` (`minimum-release-age`).
+- **Existing gates**: `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `.agents/hooks/pr-gate.sh`, package-manager cooldown config (`pnpm-workspace.yaml` `minimumReleaseAge`, `.npmrc` `min-release-age`, `pyproject.toml` `exclude-newer`), and updater config (`renovate.json`, `.github/dependabot.yml`). Prefer Renovate for new setup; do not replace an existing bot without owner approval.
 
 Summarize what already exists vs what is missing in a short table.
 
@@ -44,7 +44,8 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 - **Contract-drift gate** — CI check failing PRs that modify core API/schema/migration paths without updating `docs/adr/` or contract docs (`contract-exempt` label opts out).
 - **Complexity / risk gate** — **TS/JS**: ESLint modified complexity ceiling + per-function CRAP gate (no blanket 80% coverage); **Python/multi-tier**: path-tiered coverage floors (`utils ≥85%`, `API ≥70%`, omit thin pages/UI).
 - **Mechanical boundary lint** — custom ESLint rule, Semgrep rule, or import boundary script encoding the repo's Hard Boundaries.
-- **Supply-chain hardening** — `.npmrc` `minimum-release-age=10080` (pnpm 7-day cooldown), `--frozen-lockfile` / `--require-hashes`.
+- **Supply-chain hardening** — 3-day release cooldown in package-manager config (pnpm `minimumReleaseAge: 4320` in `pnpm-workspace.yaml`, npm `min-release-age=3` in `.npmrc`, uv `exclude-newer = "3 days"` under `[tool.uv]` in `pyproject.toml`), plus `--frozen-lockfile` / `--require-hashes`. Prefer the newest stable version that has cleared the cooldown. Do not copy stale version pins from snippets. Security fixes may bypass the cooldown through a package exclusion or the updater's security-update path. Never weaken an existing cooldown to get an install through; keep a stricter existing value, and change it to the 3-day default only with explicit owner approval.
+- **Dependency updater (`renovate.json`)** — write the root template from `references/ci-and-templates.md` and note that the Renovate GitHub App must be installed. Its `chore/` branches, semantic titles, and `automerge: false` fit bstack conventions. A bot PR is not merge-ready until an agent checks out the branch, runs `/bstack-code-review`, runs `.agents/hooks/pr-gate-stamp.sh <base>`, and adds the printed `bstack-review-receipt` line to the PR body. Never exempt bot PRs from the receipt check; merging stays with the owner.
 - **Advisory LLM `audit-gate`** — non-blocking PR workflow flagging swallowed errors (`catch`/`except` handlers).
 
 ## 3. Apply on an additive branch
@@ -54,8 +55,10 @@ Split the plan into two tiers and ask the user to confirm the Optional items (Co
 3. **Never overwrite existing rules**:
    - If `AGENTS.md` exists, add only missing sections and preserve repo overrides (such as `dev → main` or merge-commit-only).
    - If `ci.yml` exists, merge new jobs alongside existing jobs without deleting current checks; add or update `review-receipt.yml` as a separate trusted workflow.
+   - Preserve any stricter existing dependency cooldown and any existing dependency bot: never weaken the cooldown or replace the bot without explicit owner approval.
    - Make `.agents/hooks/pr-gate.sh`, `pr-gate-check.sh`, `pr-gate-stamp.sh`, `scripts/test-pr-gate.sh`, and `scripts/check-review-receipt.py` executable (`chmod +x`).
 4. If the user opted into the self-harness and no `verify-*` skill exists, run `pstack`'s `/create-verification-skill`.
+5. If the dependency updater gate was selected and no dependency bot is configured, write `renovate.json` at the repository root from the template. Do not replace an existing bot without owner approval.
 
 ## 4. Verify and hand back
 
